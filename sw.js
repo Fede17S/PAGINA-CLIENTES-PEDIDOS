@@ -21,6 +21,7 @@ const APP_SHELL = PANEL_CANDIDATES.concat([
   './stock-integridad-v3.js',
   './remito-diseno-v2.js',
   './sync-avisos-v1.js',
+  './sync-avisos-v1.js?v=20261130-1',
   './iclap-catalogo-v1.js',
   './iclap-catalogo-v1.css',
   './pedidos-proveedor-v2.js',

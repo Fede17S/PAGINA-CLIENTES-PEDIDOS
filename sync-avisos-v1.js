@@ -139,7 +139,7 @@
   }
   function node(tag,text,className){var el=document.createElement(tag);if(text!=null)el.textContent=text;if(className)el.className=className;return el;}
   function button(text,fn){var b=node('button',text);b.type='button';b.onclick=fn;return b;}
-  async function copy(text){try{await navigator.clipboard.writeText(text);notify('Reporte técnico copiado.');}catch(e){notify('No se pudo copiar. Podés seleccionarlo o descargarlo.',true);}}
+  async function copy(text,success,fail){try{await navigator.clipboard.writeText(text);notify(success||'Reporte técnico copiado.');}catch(e){notify(fail||'No se pudo copiar. Podés seleccionarlo o descargarlo.',true);}}
   function download(text,name,type){var url=URL.createObjectURL(new Blob([text],{type:type||'text/plain;charset=utf-8'})),a=node('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},30000);}
   function whatsapp(op){
     if(scope()!==modalScope){close();notify('La sesión cambió. Abrí nuevamente el detalle.',true);return '';}
@@ -154,13 +154,63 @@
     var details=node('details'),summary=node('summary','Detalle técnico completo');details.append(summary);
     var pre=node('pre',report(op));pre.tabIndex=0;details.append(pre);return details;
   }
+  // Solo referencias de operaciones ROUTE_MOVE. Nunca serializar el pedido ni
+  // mezclar este bloque local con el reporte que se comparte por WhatsApp.
+  function referencia(){
+    for(var i=0;i<arguments.length;i++){
+      var v=arguments[i];
+      if(typeof v!=='string'&&typeof v!=='number')continue;
+      v=String(v).trim();
+      if(/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(v))return v;
+    }
+    return '';
+  }
+  function referenciaRuta(id){
+    if(!id)return 'No quedó guardada';
+    var rutas=w.rutasData||{},r=Object.prototype.hasOwnProperty.call(rutas,id)?rutas[id]:null;
+    var num=r?referencia(r.hrNum,r.hr_num):'';
+    if(!num&&r&&/^HR-\d{1,10}$/i.test(String(r.nombre||'').trim()))num=String(r.nombre).trim();
+    if(/^\d{1,10}$/.test(num)&&Number(num)>0)num='HR-'+num.padStart(4,'0');
+    return /^HR-\d{1,10}$/i.test(num)?num.toUpperCase()+' · ID: '+id:'ID: '+id;
+  }
+  function referenciasRuta(op){
+    if(op.method!=='ROUTE_MOVE'||!canArchive()||scope()!==modalScope)return null;
+    var d=op.data||{},cli=d.cli||{};
+    var pedido=referencia(cli.pedidoId,cli.pedido_id,d.pedidoId,d.pedido_id);
+    var parada=referencia(d.srcCli,cli._rcId);
+    var remito=referencia(cli._remitoNum,cli.remito_num,cli.remitoNum,d.remito_num,d.remitoNum);
+    if(!remito&&pedido&&Array.isArray(w._backupCache)){
+      var bk=w._backupCache.find(function(x){return x&&[x.id,x._sbId,x._fbKey].some(function(v){return referencia(v)===pedido;});});
+      if(bk)remito=referencia(bk._remitoNum,bk.remito_num,bk.remitoNum);
+    }
+    var filas=[['Remito',remito||'No quedó guardado'],['Ruta de origen',referenciaRuta(referencia(d.src))],
+      ['Ruta de destino',referenciaRuta(referencia(d.dst))]];
+    if(!remito&&pedido)filas.push(['ID del pedido',pedido]);
+    if(!remito&&parada)filas.push(['ID de la parada',parada]);
+    return filas;
+  }
+  function agregarReferenciasRuta(card,op){
+    var filas=referenciasRuta(op);if(!filas)return;
+    var box=node('div',null,'sa-route-ref'), lista=node('dl');
+    box.append(node('strong','Referencias guardadas en este dispositivo'));
+    filas.forEach(function(f){lista.append(node('dt',f[0]),node('dd',f[1]));});
+    box.append(lista,node('p','Estos datos no confirman el movimiento ni se agregan al reporte de WhatsApp.'));
+    box.append(button('Copiar referencias',function(){
+      if(scope()!==modalScope||!canArchive())return;
+      copy(filas.map(function(f){return f[0]+': '+f[1];}).join('\n'),'Referencias copiadas.','No se pudo copiar. Podés seleccionar los datos del aviso.');
+    }));
+    card.append(box);
+  }
   function render(){
-    if(!open)return;var body=document.getElementById('sa-body');if(!body)return;body.replaceChildren();
+    if(!open)return;
+    if(scope()!==modalScope){close();return;}
+    var body=document.getElementById('sa-body');if(!body)return;body.replaceChildren();
     var ops=queue(),intro=node('p',ops.length?ops.length+' operación(es) en este dispositivo. Ocultar el aviso no las borra.':'No hay operaciones pendientes en este dispositivo.');body.append(intro);
     if(!navigator.onLine)body.append(node('p','Sin conexión. Los reintentos estarán disponibles cuando vuelva la señal.','sa-warning'));
     ops.forEach(function(op){
       var card=node('section',null,'sa-card'),d=detail(op);card.append(node('h3',op.desc||op.method||'Operación pendiente'));
       card.append(node('p',explain(op)),node('p','Intentos: '+Number(op.intentos||0)+' · '+(op.pausaSincronizacion||stock(op)?'Detenido para revisión':'Pendiente')));
+      agregarReferenciasRuta(card,op);
       card.append(technical(op));
       var actions=node('div',null,'sa-actions');
       var send=button('Avisar al programador',function(){showReport(op);});actions.append(send);
@@ -187,6 +237,7 @@
   function mount(){
     if(document.getElementById('sync-avisos-modal'))return;
     var style=node('style');style.textContent='#sync-avisos-modal{display:none;position:fixed;inset:0;z-index:10020;align-items:center;justify-content:center;padding:12px;padding-top:max(12px,env(safe-area-inset-top));background:#0008}#sync-avisos-modal.open{display:flex}.sa-box{background:var(--s1,#fff);color:var(--text,#17233a);width:min(940px,100%);max-height:92vh;max-height:92dvh;border-radius:16px;display:flex;flex-direction:column;box-shadow:0 16px 60px #0005;min-width:0}.sa-head,.sa-foot{padding:14px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--border,#ddd)}.sa-head h2{margin:0;flex:1;font-size:18px}.sa-body{padding:16px;overflow:auto;overscroll-behavior:contain;min-height:0}.sa-box p{font-size:13px;line-height:1.5;color:var(--muted,#556)}.sa-card{border:1px solid var(--border,#ddd);border-radius:12px;padding:14px;margin-bottom:12px;min-width:0}.sa-card h3{margin:0;font-size:15px;overflow-wrap:anywhere}.sa-box button{padding:10px 12px;min-height:42px;cursor:pointer;border:1px solid var(--border,#ddd);border-radius:9px;background:var(--s2,#f7f8fc);color:var(--text,#17233a);font:inherit;font-size:13px}.sa-box button:disabled{opacity:.45;cursor:default}.sa-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.sa-box pre{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--s3,#f2f4f8);padding:12px;border-radius:8px;max-width:100%;box-sizing:border-box}.sa-box summary{padding:10px 0;font-size:13px;font-weight:700;cursor:pointer}.sa-foot{border-top:1px solid var(--border,#ddd);border-bottom:0}.sa-warning{padding:10px;border:1px solid #d5a52e;border-radius:8px}@media(max-width:600px){.sa-actions>button{flex:1 1 140px}.sa-box{max-height:94dvh}.sa-head{padding:12px}.sa-body{padding:10px}.sa-card{padding:10px}}';document.head.appendChild(style);
+    style.textContent+='.sa-route-ref{padding:10px 12px;border:1px solid var(--border,#ddd);border-radius:10px;background:var(--s2,#f7f8fc);font-size:13px;min-width:0}.sa-route-ref dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 12px;margin:8px 0}.sa-route-ref dt{font-weight:600}.sa-route-ref dd{margin:0;overflow-wrap:anywhere}.sa-route-ref p{margin:8px 0}@media(max-width:360px){.sa-route-ref dl{display:block}.sa-route-ref dd{margin:2px 0 8px}}';
     var modal=node('div');modal.id='sync-avisos-modal';modal.className='modal-bg';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','sa-title');
     var box=node('div',null,'sa-box'),head=node('div',null,'sa-head'),title=node('h2','Sincronización y errores');title.id='sa-title';head.append(title,button('Cerrar',close));
     var body=node('div',null,'sa-body');body.id='sa-body';var foot=node('div',null,'sa-foot');foot.append(button('Ocultar aviso',function(){hide();close();}),button('Cerrar detalle',close));box.append(head,body,foot);modal.append(box);document.body.append(modal);
