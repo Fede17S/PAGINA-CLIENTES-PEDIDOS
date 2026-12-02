@@ -4322,7 +4322,7 @@ a:focus-visible, button:focus-visible {
       <span class="sb-icon">⚙️</span>Configuración
     </button>
   </nav>
-  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.11.23-offline1</div>
+  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.12.01-rutas1</div>
   <div id="sb-mobile-hint" style="display:none;padding:16px;text-align:center;color:var(--muted)">
     <div style="font-size:30px;margin-bottom:8px">👇</div>
     <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:3px">Navegá desde abajo</div>
@@ -10517,6 +10517,7 @@ async function _sbGetRutaClientesPaginados(rutaIds,columnas){
 
   var TAM_LOTE_RUTAS=40;
   var TAM_PAGINA=500;
+  var empresaLectura=_sbEmpId;
   var todos=[];
   var vistos={};
   try{
@@ -10525,14 +10526,15 @@ async function _sbGetRutaClientesPaginados(rutaIds,columnas){
       var offset=0;
       while(true){
         var q="select="+columnas+
-          "&empresa_id=eq."+_sbEmpId+
+          "&empresa_id=eq."+empresaLectura+
           "&ruta_id=in.("+lote.join(",")+")"+
           "&order=created_at.asc,id.asc"+
           "&limit="+TAM_PAGINA+"&offset="+offset;
         // Lectura directa: sbGet usa un cache comun por tabla y una pagina vieja
         // podria repetirse para distintos offsets cuando la conexion se corta.
         var pagina=await _sbGetRaw("ruta_clientes",q);
-        if(!Array.isArray(pagina)) return null;
+        if(!Array.isArray(pagina)) throw new Error("El servidor no confirmó la lectura de las paradas");
+        if(empresaLectura!==_sbEmpId) throw new Error("La empresa cambió durante la lectura de las paradas");
         pagina.forEach(function(c){
           var key=String(c.id||"");
           if(!key||vistos[key]) return;
@@ -10544,22 +10546,19 @@ async function _sbGetRutaClientesPaginados(rutaIds,columnas){
       }
     }
   }catch(e){
-    var msg=String((e&&e.message)||"");
-    var esRed=/failed to fetch|network|load failed|timeout|conexi/i.test(msg);
-    if(esRed){
-      var desdeCache=_sbRutaClientesDesdeCache(rutaIds);
-      if(desdeCache!==null) return desdeCache;
-    }
-    console.warn("[Hoja de Ruta] No se pudieron cargar columnas de ruta_clientes:",msg);
-    return null;
+    // Solo una columna faltante habilita la variante de esquema anterior.
+    // Un fallo de red no puede convertir la caché o una página incompleta en una lectura confirmada.
+    if(e&&/^(42703|PGRST204)$/.test(String(e.code||""))) return null;
+    throw e;
   }
 
   // Una unica copia offline completa, ya unificada y sin paginas repetidas.
-  _sbCacheSave("ruta_clientes","select=*&empresa_id=eq."+_sbEmpId,todos);
+  _sbCacheSave("ruta_clientes","select=*&empresa_id=eq."+empresaLectura,todos);
   return todos;
 }
 
 async function _sbGetRutas(){
+  var onlineAlIniciar=navigator.onLine,empresaLectura=_sbEmpId;
   var _rutasParams="select=id,nombre,fecha,repartidor_id,repartidor_nom,hr_num,zona_id,finalizada,finalizada_en&empresa_id=eq."+_sbEmpId+"&order=fecha.desc";
   // Con internet, Hoja de Ruta debe leer la respuesta real de Supabase.
   // `sbGet()` puede devolver cache ante un error HTTP y hacer pasar datos viejos
@@ -10568,6 +10567,7 @@ async function _sbGetRutas(){
     ? await _sbGetRaw("rutas",_rutasParams)
     : await sbGet("rutas",_rutasParams);
   if(rutas===null||rutas===undefined) return null;
+  if(empresaLectura!==_sbEmpId) throw new Error("La empresa cambió durante la lectura de las rutas");
   if(navigator.onLine) _sbCacheSave("rutas",_rutasParams,rutas);
   if(!rutas.length) return {};
   var ids=rutas.map(function(r){return r.id;});
@@ -10588,6 +10588,7 @@ async function _sbGetRutas(){
   if(clis===null) clis=await _sbGetRutaClientesPaginados(ids,_RC_COLS+_RC_EXTRA);
   if(clis===null) clis=await _sbGetRutaClientesPaginados(ids,_RC_COLS+_RC_DSC);
   if(clis===null) clis=await _sbGetRutaClientesPaginados(ids,_RC_COLS);
+  if(onlineAlIniciar&&(!navigator.onLine||!Array.isArray(clis))) throw new Error("No se pudo comprobar la lectura completa de las paradas");
   var result={};
   rutas.forEach(function(r){
     var cm={};
@@ -10717,7 +10718,7 @@ function _rutaActorServidor(){
 async function _sbQuitarRutaClientes(rutaId,clienteIds,motivo){
   clienteIds=Array.from(new Set([].concat(clienteIds||[]).filter(Boolean)));
   if(!rutaId||!clienteIds.length) throw new Error("Faltan pedidos para quitar de la hoja de ruta");
-  return sbFetch("POST","/rest/v1/rpc/ruta_clientes_quitar_seguro",{
+  var resultado=await sbFetch("POST","/rest/v1/rpc/ruta_clientes_quitar_seguro",{
     p_empresa:_sbEmpId,
     p_ruta:rutaId,
     p_clientes:clienteIds,
@@ -10725,6 +10726,10 @@ async function _sbQuitarRutaClientes(rutaId,clienteIds,motivo){
     p_motivo:motivo||"Quitar de hoja de ruta",
     p_confirmacion:_rutaConfirmacionServidor(rutaId)
   });
+  if(!resultado||resultado.ok!==true||Number(resultado.borrados)!==clienteIds.length){
+    throw new Error("El servidor no confirmó cuántos pedidos quitó. Actualizá la hoja antes de volver a intentar.");
+  }
+  return resultado;
 }
 async function _sbLimpiarDuplicadoRuta(clienteId,canonicaId){
   if(!clienteId||!canonicaId||clienteId===canonicaId) return null;
@@ -20962,13 +20967,13 @@ function cargarRutasFirebase(opciones){
   return _cargarRutasServidorSeguras().then(function(all){
     if(opciones.silencioso&&(window._tabActual!=="hoja"||_vistaTrabajoEnUso("hoja"))) return rutasData;
     rutasData=_filtrarRutasParaUsuario(all);
-    if(!opciones.silencioso) setStatus("fb-hoja-status","ok","✅");
+    if(navigator.onLine) setStatus("fb-hoja-status","ok","✅");
     _poblarFiltrosMesRuta();
     renderRutas();
     _guardarRutasOffline();
     return rutasData;
   }).catch(function(err){
-    if(!opciones.silencioso) setStatus("fb-hoja-status","err","❌");
+    if(!opciones.silencioso||window._tabActual==="hoja") setStatus("fb-hoja-status","err","⚠️ Hoja sin actualizar");
     console.warn("[Hoja de Ruta] No se pudo actualizar desde Supabase:",err&&err.message);
     return rutasData||{};
   });
@@ -21835,31 +21840,54 @@ function _rutaSelAll(rk){
   _rutaRenderCliRows(rk);
 }
 
+function _motivoBajaParada(rk,ids){
+  if(!navigator.onLine) return "Para quitar un pedido necesitás conexión. Los cobros se pueden seguir guardando sin señal.";
+  var ruta=rutasData[rk];
+  for(var i=0;i<ids.length;i++){
+    var ck=ids[i],cli=ruta&&ruta.clientes&&ruta.clientes[ck];
+    if(!cli||_esIdRutaLocal(ck)) return "La parada todavía no está confirmada. Actualizá la hoja antes de quitarla.";
+    var n=_hrNums(cli);
+    if(n.pagado>0.01||n.excluido>0.01) return "Hay pedidos con cobros registrados. Revisá esos cobros antes de quitar las paradas.";
+    if(cli.rechazado&&!cli.rechazoConfirmado) return "Hay un rechazo pendiente. Resolvelo con Aprobar o No aprobar; quitar el pedido no confirma el rechazo.";
+    var pendiente=_offlineQueue.some(function(op){
+      if(op.method==="ROUTE_MOVE"){
+        var d=op.data||{},p=(d.cli||{}).pedidoId||(d.cli||{}).pedido_id||d.pedidoId;
+        return String(d.srcCli)===String(ck)||!!(p&&String(p)===String(cli.pedidoId));
+      }
+      var p=_fbPathParse(op.path||"");
+      return p[0]==="empresas"&&p[1]===empresaKey&&p[2]==="rutas"&&p[4]==="clientes"&&String(p[5])===String(ck);
+    });
+    if(pendiente) return "La parada tiene cambios pendientes en este dispositivo. Revisá Sincronización y errores antes de quitarla.";
+  }
+  return "";
+}
+function _mensajeBajaParada(error){
+  var msg=String(error&&error.message||"");
+  if(/cobranza_(avisos|intereses)_v1_ruta_cliente_id_fkey/i.test(msg)){
+    return "No se quitó el pedido: tiene un aviso o interés de cobranza vinculado. Revisalo en la cuenta corriente; el historial y los cobros se conservaron.";
+  }
+  return "No se confirmó la baja. Actualizá la hoja antes de reintentar"+(msg?": "+msg:".");
+}
+
 async function _rutaEliminarSeleccionados(rk){
   var sel = _rutaSelected[rk];
   if(!sel || !sel.size){ showNotif("Seleccioná al menos un pedido","err"); return; }
   var ruta = rutasData[rk]; if(!ruta) return;
-  var cant = sel.size;
+  var ids=Array.from(sel),cant=ids.length,empresa=_sbEmpId;
+  var motivo=_motivoBajaParada(rk,ids);
+  if(motivo){showNotif(motivo,"warn");return;}
   if(!(await _confirmar({icono:"⚠️",titulo:"Quitar pedidos de la HR",mensaje:"Se quitarán "+cant+" pedido"+(cant!==1?"s":"")+" de "+(ruta.hrNum||ruta.nombre||"esta hoja")+". Los pedidos seguirán en Backup Pedidos y la operación quedará auditada.",ok:"Quitar de la HR",peligro:true}))) return;
-
-  var ids = Array.from(sel);
-  showNotif("⏳ Quitando "+cant+" pedido"+(cant!==1?"s":"")+" de la ruta…","ok");
-
+  if(empresa!==_sbEmpId) return;
+  motivo=_motivoBajaParada(rk,ids);
+  if(motivo){showNotif(motivo,"warn");return;}
   try{
-    if(navigator.onLine){
-      // Una sola transacción: o se quitan todos, o no se quita ninguno. Además
-      // el servidor archiva las filas y desvincula sus backups.
-      await _sbQuitarRutaClientes(rk,ids,"Quitar selección de hoja de ruta");
-    }else{
-      for(var i=0;i<ids.length;i++){
-        await _enqueue("DELETE","empresas/"+empresaKey+"/rutas/"+rk+"/clientes/"+ids[i],null,"Quitar pedido seleccionado");
-      }
-    }
+    await _sbQuitarRutaClientes(rk,ids,"Quitar selección de hoja de ruta");
   }catch(e){
     console.warn("[Ruta] No se quitó la selección:",e);
-    showNotif("No se quitó ningún pedido: "+((e&&e.message)||"error de servidor"),"err");
+    if(empresa===_sbEmpId) showNotif(_mensajeBajaParada(e),"err");
     return;
   }
+  if(empresa!==_sbEmpId) return;
 
   ids.forEach(function(ck){
     if(rutasData[rk]&&rutasData[rk].clientes) delete rutasData[rk].clientes[ck];
@@ -21871,9 +21899,8 @@ async function _rutaEliminarSeleccionados(rk){
   _rutaSelected[rk]   = new Set();
   renderRutas();
 
-  showNotif(navigator.onLine
-    ? "✓ "+cant+" pedido"+(cant!==1?"s":"")+" quitado"+(cant!==1?"s":"")+" de la ruta"
-    : "Cambio guardado en el dispositivo; se enviará al recuperar conexión","ok");
+  _programarGuardarRutasOffline();
+  showNotif("✓ "+cant+" pedido"+(cant!==1?"s":"")+" quitado"+(cant!==1?"s":"")+" de la ruta","ok");
 }
 
 async function _rutaReasignar(rkOrigen){
@@ -23891,7 +23918,20 @@ function _confirmarNuevaRuta(){
 }
 
 // BORRAR CLIENTE
-async function borrarClienteRuta(rk,ck,nom){ if(!(await _confirmar({icono:"❌",titulo:"Quitar de la ruta",mensaje:"¿Quitar a "+(nom||"este cliente")+" de la ruta?",ok:"Quitar",peligro:true})))return; _auditar("borrar","pedido_ruta",ck,"Quitó de la hoja de ruta a: "+(nom||ck)); fbDelQ("empresas/"+empresaKey+"/rutas/"+rk+"/clientes/"+ck,"Quitar pedido de la ruta").then(function(){if(rutasData[rk]&&rutasData[rk].clientes)delete rutasData[rk].clientes[ck];if(clienteAbierto[rk]===ck)delete clienteAbierto[rk];renderRutas();showNotif(navigator.onLine?"Pedido quitado":"Cambio guardado en el dispositivo","ok");}).catch(function(){alert("Error al borrar.");}); }
+async function borrarClienteRuta(rk,ck,nom){
+  var empresa=_sbEmpId,motivo=_motivoBajaParada(rk,[ck]);
+  if(motivo){showNotif(motivo,"warn");return;}
+  if(!(await _confirmar({icono:"❌",titulo:"Quitar de la ruta",mensaje:"¿Quitar a "+(nom||"este cliente")+" de la ruta? El pedido sigue en Backup.",ok:"Quitar",peligro:true,persistente:true}))) return;
+  if(empresa!==_sbEmpId) return;
+  motivo=_motivoBajaParada(rk,[ck]);
+  if(motivo){showNotif(motivo,"warn");return;}
+  try{await _sbQuitarRutaClientes(rk,[ck],"Quitar pedido de la hoja de ruta");}
+  catch(e){if(empresa===_sbEmpId) showNotif(_mensajeBajaParada(e),"err");return;}
+  if(empresa!==_sbEmpId) return;
+  if(rutasData[rk]&&rutasData[rk].clientes) delete rutasData[rk].clientes[ck];
+  if(clienteAbierto[rk]===ck) delete clienteAbierto[rk];
+  _programarGuardarRutasOffline();renderRutas();showNotif("Pedido quitado de la ruta","ok");
+}
 
 // MOVER CLIENTE
 function abrirMover(rk,ck){ var keys=Object.keys(rutasData).filter(function(k){return k!==rk;}); if(!keys.length){alert("No hay otras rutas. Creá una nueva primero.");return;} modalRutaKey=rk; modalCliKey=ck; var sel=document.getElementById("modal-mover-destino"); sel.innerHTML=keys.map(function(k){return'<option value="'+k+'">'+(rutasData[k].nombre||_fechaSegura(rutasData[k].fecha).toLocaleDateString("es-AR"))+'</option>';}).join(""); abrirModal("modal-mover"); }
@@ -29084,16 +29124,25 @@ function _aplicarPatchClientePendiente(cli,data){
 // completa con la fotografía vieja guardada en localStorage.
 function _aplicarPendientesRutas(base,local){
   var out=_clonarRutasServidor(base||{});
+  var conflictos=[];
   (_offlineQueue||[]).forEach(function(op){
     if(!op) return;
     if(window.StockSeguro && window.StockSeguro.esDiferida(op)) return;
+    // Un movimiento/baja rechazado no puede ocultar ni mover la parada real.
+    var conflicto=_conflictoRutaEnCola(op);
+    if(conflicto){conflictos.push(conflicto);return;}
+    if(conflictos.length){
+      var cobro=_alcanceCobroEnCola(op);
+      if(cobro&&!conflictos.every(function(b){return _cobroCruzaBloqueo(cobro,b);})) return;
+    }
     var metodo=String(op.method||"").toUpperCase();
     var p=_fbPathParse(op.path||"");
     var esPathRuta=p[0]==="empresas"&&p[2]==="rutas";
 
     if(metodo==="REPARTO_REPORTE"){
+      if(op.pausaSincronizacion) return; // El servidor rechazó el aviso; no mostrarlo como un rechazo registrado.
       var rr=op.data||{},hr=out[rr.rutaId],cr=hr&&hr.clientes&&hr.clientes[rr.cliId];
-      if(cr&&!(cr.auditLog||[]).some(function(x){return x.reporteId===(rr.datos||{}).id;})){
+      if(cr&&!cr.rechazado&&!cr.rechazoConfirmado&&!(cr.auditLog||[]).some(function(x){return x.reporteId===(rr.datos||{}).id;})){
         hr.clientes[rr.cliId]=Object.assign({},cr,{rechazado:true,rechazoConfirmado:false,motivoRechazo:(rr.datos||{}).motivo||"",entregado:false});
       }
       return;
@@ -29274,7 +29323,11 @@ async function _enqueueLote(datos){
   if(window.StockSeguro && datos.some(window.StockSeguro.esDiferida)){
     return Promise.reject(new Error("Este cambio de productos o stock requiere conexión y confirmación. No se aplicó ni se programó para después."));
   }
-  var ops=datos.map(function(d){return {id:"op_"+_pedidoNuevoId(),method:d.method,path:d.path,data:d.data,ts:new Date().toISOString(),desc:d.desc||"",verificarFila:!!d.verificarFila};});
+  var ops=datos.map(function(d){
+    var op={id:"op_"+_pedidoNuevoId(),method:d.method,path:d.path,data:d.data,ts:new Date().toISOString(),desc:d.desc||"",verificarFila:!!d.verificarFila};
+    if(d.paradaCobro) op.paradaCobro=d.paradaCobro;
+    return op;
+  });
   var previo=_offlineQueue;
   _offlineQueue=previo.concat(ops);
   if(!_saveQueue()){
@@ -29531,6 +29584,42 @@ function _sbPatchOfflineQ(table,match,body,desc){
   if(!navigator.onLine) return _enqueue("SB_PATCH",table,{match:match,body:body},desc||("Cambio "+table));
   return sbPatch(table,match,body).catch(function(){return _enqueue("SB_PATCH",table,{match:match,body:body},desc||("Cambio "+table));});
 }
+function _paradaDeOperacionRuta(path){
+  var p=_fbPathParse(path||"");
+  if(p.length!==6||p[0]!=="empresas"||p[1]!==empresaKey||p[2]!=="rutas"||p[4]!=="clientes"||_esIdRutaLocal(p[3])||_esIdRutaLocal(p[5])) return null;
+  return {ruta:p[3],parada:p[5]};
+}
+function _conflictoRutaEnCola(op){
+  if(!op||!op.pausaSincronizacion) return null;
+  var e=op.errorDetalle||{},msg=String(e.mensaje||op.ultimoError||"");
+  if(op.method==="REPARTO_REPORTE"&&/\bREVISION_PEDIDO_CON_COBROS\b/.test(msg)) return _paradaDeOperacionRuta(op.path);
+  if(String(e.codigo)!=="23503"&&!/violates foreign key constraint/i.test(msg)) return null;
+  if(op.method==="DELETE"&&/\bcobranza_(avisos|intereses)_v1_ruta_cliente_id_fkey\b/i.test(msg)) return _paradaDeOperacionRuta(op.path);
+  if(op.method==="ROUTE_MOVE"&&/\bruta_clientes_ruta_id_fkey\b/i.test(msg)){
+    var d=op.data||{},c=d.cli||{};
+    if(d.src&&d.dst) return {ruta:d.src,destino:d.dst,parada:d.srcCli,pedido:c.pedidoId||c.pedido_id||d.pedidoId};
+  }
+  return null;
+}
+function _alcanceCobroEnCola(op){
+  if(!op||op.method!=="PATCH"||!op.verificarFila) return null;
+  var d=op.data||{},keys=Object.keys(d),s=_paradaDeOperacionRuta(op.path),m=op.paradaCobro||{};
+  if(s&&keys.length&&keys.every(function(k){return ["efectivo","transferencia","modo","entregado","entregadoEn"].indexOf(k)>=0;})){
+    s.pedido=m.pedido;return s;
+  }
+  var p=_fbPathParse(op.path||"");
+  if(p.length===4&&p[0]==="empresas"&&p[1]===empresaKey&&p[2]==="backupPedidos"&&p[3]===m.pedido&&keys.length===1&&d.estado==="entregado"){
+    s=_paradaDeOperacionRuta(m.path);
+    if(s){s.pedido=m.pedido;return s;}
+  }
+  return null;
+}
+function _cobroCruzaBloqueo(s,b){
+  if(s.parada===b.parada||(s.pedido&&s.pedido===b.pedido)) return false;
+  // Un movimiento también puede cambiar el Backup. Sin identidad conocida
+  // o si comparte origen/destino, se conserva el orden anterior.
+  return !b.destino||(s.pedido&&b.pedido&&s.ruta!==b.ruta&&s.ruta!==b.destino);
+}
 async function _syncQueue(){
   if(_isSyncing||!navigator.onLine||!_offlineQueue.length) return;
   if(_syncRetryTimer){clearTimeout(_syncRetryTimer);_syncRetryTimer=null;}
@@ -29538,42 +29627,64 @@ async function _syncQueue(){
   _syncLastError=null;
   _updateBanner();
   _showSyncing(true);
-  var ops=_offlineQueue.slice(),synced=0;
+  var empresaSync=_sbEmpId,claveSync=empresaKey;
+  function mismaEmpresa(){return empresaSync===_sbEmpId&&claveSync===empresaKey;}
+  var ops=_offlineQueue.slice(),synced=0,bloqueos=[],reintentar=null,errorVisible=null,actualizarVista=false;
   for(var i=0;i<ops.length;i++){
-    if(!navigator.onLine) break;
+    if(!navigator.onLine||!mismaEmpresa()) break;
     var op=ops[i];
-    if(op.pausaSincronizacion){_syncLastError=op.ultimoError||"Operación pendiente de revisión";break;}
+    if(op.pausaSincronizacion){
+      errorVisible=errorVisible||op.ultimoError||"Operación pendiente de revisión";
+      var aislado=_conflictoRutaEnCola(op);
+      if(!aislado) break;
+      bloqueos.push(aislado);continue;
+    }
+    if(bloqueos.length){
+      var alcance=_alcanceCobroEnCola(op);
+      if(!alcance) break; // No adelantar escrituras que no sabemos si dependen de la parada.
+      if(!bloqueos.every(function(b){return _cobroCruzaBloqueo(alcance,b);})){
+        bloqueos.push(alcance);continue;
+      }
+    }
     try{
       await _replayOfflineOp(op);
+      if(!mismaEmpresa()) break;
       synced++;
       _offlineQueue=_offlineQueue.filter(function(x){return x.id!==op.id;});
       _revisionColaRutas++;
       _saveQueue();
     }catch(e){
+      if(!mismaEmpresa()) break;
       var msg=String((e&&e.message)||e||"Error desconocido").replace(/\s+/g," ").slice(0,280);
       op.intentos=(op.intentos||0)+1;
       op.ultimoError=msg;
       op.ultimoIntento=new Date().toISOString();
       try{if(window.SyncAvisos) window.SyncAvisos.registrar(op,e);}catch(diagErr){console.warn("[Sync] No se pudo completar el diagnóstico local");}
-      _syncLastError=msg;
+      errorVisible=errorVisible||msg;
       _saveQueue();
       if(e && e.code==="STOCK_PENDIENTE_REVISION"){ op.requiereRevision=true; _saveQueue(); continue; }
+      var conflicto=_conflictoRutaEnCola(op);
+      if(conflicto){bloqueos.push(conflicto);_revisionColaRutas++;actualizarVista=true;continue;}
+      if(!op.pausaSincronizacion) reintentar=op;
       console.warn("[Offline] Sincronización detenida para conservar el orden:",msg);
       break;
     }
   }
   _isSyncing=false;
   _showSyncing(false);
+  if(!mismaEmpresa()){_updateBanner();return;}
+  _syncLastError=errorVisible;
   _updateBanner();
   if(synced>0){
     _guardarRutasOffline();
     showNotif("☁️ "+synced+" operación"+(synced>1?"es":"")+" sincronizada"+(synced>1?"s":"")+" con éxito","ok");
-    setTimeout(function(){ _refrescarRutasEntreDispositivos(true); },250);
     if(window._tabActual==="finanzas")setTimeout(_finCargar,500);
   }
-  var primero=_offlineQueue.find(function(op){return !op.requiereRevision;});
-  if(primero&&!primero.pausaSincronizacion&&navigator.onLine){
-    var demora=(primero.intentos||0)>=3?60000:12000;
+  if(synced||actualizarVista) setTimeout(function(){ _refrescarRutasEntreDispositivos(true); },250);
+  var primero=reintentar||(!bloqueos.length&&_offlineQueue.find(function(op){return !op.requiereRevision;}));
+  var nuevas=!!bloqueos.length&&_offlineQueue.some(function(op){return ops.indexOf(op)<0;});
+  if(navigator.onLine&&(nuevas||(primero&&!primero.pausaSincronizacion))){
+    var demora=nuevas&&!reintentar?150:(primero.intentos||0)>=3?60000:12000;
     _syncRetryTimer=setTimeout(function(){_syncRetryTimer=null;if(!_isSyncing)_syncQueue();},demora);
   }else if(!_offlineQueue.length){
     _syncLastError=null;
@@ -29710,7 +29821,7 @@ function _refrescarRutasEntreDispositivos(forzar){
   if(_vistaTrabajoEnUso(tab)) return Promise.resolve(false);
   if(!forzar&&Date.now()-(_rutasUltimaCarga||0)<12000) return Promise.resolve(false);
   if(tab==="hoja"){
-    return cargarRutasFirebase({preservarVista:true,silencioso:true}).then(function(){return true;});
+    return cargarRutasFirebase({preservarVista:true,silencioso:true});
   }
   return _cargarRutasServidorSeguras().then(async function(all){
     if(window._tabActual!==tab||_vistaTrabajoEnUso(tab)) return false;
@@ -29725,7 +29836,7 @@ function _refrescarRutasEntreDispositivos(forzar){
   });
 }
 function _vistaTrabajoEnUso(tab){
-  var modalAbierto=document.querySelector(".modal-bg.open,.cart-modal.open,.dev-ov[style*='display: flex']");
+  var modalAbierto=document.querySelector(".modal-bg.open,.cart-modal.open,.dev-ov[style*='display: flex'],.confirm-ov.show,#motivo-rechazo-overlay");
   var secActiva=document.getElementById(tab), foco=document.activeElement;
   var escribiendo=!!(secActiva&&foco&&secActiva.contains(foco)&&/^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName||""));
   return !!(modalAbierto||escribiendo);
@@ -29737,10 +29848,18 @@ document.addEventListener("visibilitychange",function(){
 window.addEventListener("focus",function(){
   setTimeout(function(){_refrescarRutasEntreDispositivos(false);},180);
 });
+// Si se postergó una lectura por un formulario abierto, retomarla cuando se
+// deja de editar, sin exigir que el usuario salga de la hoja o toque actualizar.
+document.addEventListener("focusout",function(event){
+  var el=event.target;
+  if(el&&typeof el.closest==="function"&&el.closest("#hoja,#mapa-entregas")){
+    setTimeout(function(){_refrescarRutasEntreDispositivos(false);},250);
+  }
+});
 if(!window._rutasSyncInterval){
   window._rutasSyncInterval=setInterval(function(){
     if(document.visibilityState==="visible") _refrescarRutasEntreDispositivos(false);
-  },60000);
+  },30000);
 }
 
 // Al volver la conexión: además de mandar la cola, refrescar los datos en pantalla
@@ -30564,12 +30683,14 @@ async function _mePersistirParada(rk,ck,cambios,desc){
   var cli=rutasData[rk]&&rutasData[rk].clientes?rutasData[rk].clientes[ck]:null;
   if(!cli) return null;
   var base="empresas/"+empresaKey;
-  var ops=[{method:"PATCH",path:base+"/rutas/"+rk+"/clientes/"+(cli._rcId||ck),
-    data:cambios,desc:desc||("Cambio de reparto: "+(cli.nom||ck)),verificarFila:true}];
   var pedidoId=cli.pedidoId||cli.pedido_id;
+  var paradaPath=base+"/rutas/"+rk+"/clientes/"+(cli._rcId||ck);
+  var paradaCobro={path:paradaPath,pedido:pedidoId||null};
+  var ops=[{method:"PATCH",path:paradaPath,
+    data:cambios,desc:desc||("Cambio de reparto: "+(cli.nom||ck)),verificarFila:true,paradaCobro:paradaCobro}];
   if(cambios.entregado===true&&pedidoId){
     ops.push({method:"PATCH",path:base+"/backupPedidos/"+pedidoId,data:{estado:"entregado"},
-      desc:"Pedido entregado: "+(cli.nom||ck),verificarFila:true});
+      desc:"Pedido entregado: "+(cli.nom||ck),verificarFila:true,paradaCobro:paradaCobro});
   }
   // El cobro ya está en los importes absolutos de la parada (CC v2). No
   // duplicarlo con una operación de saldo del motor anterior.
@@ -40986,38 +41107,16 @@ async function _confirmarRechazo(rutaId, cliKey, opts){
 
 async function _hrRechazarPedido(rk,ck,e){
   if(e) e.stopPropagation();
-  var cli=rutasData[rk]&&rutasData[rk].clientes?rutasData[rk].clientes[ck]:null;
-  if(!cli){ showNotif("No se encontró el pedido","err"); return; }
-  if(cli.rechazoConfirmado===true){ showNotif("Este pedido ya fue rechazado y confirmado","info"); return; }
-  var motivo=await _meMotivoRechazo();
-  if(motivo===null) return;
-  if(_esMotivoReprogramacion(motivo)){
-    _abrirReprogramacionPedido(rk,ck,cli,function(dst){ rutaAbierta=dst; if(typeof renderRutas==="function") renderRutas(); });
-    return;
+  if(!window.RepartoRevision||!window.RepartoRevision.rechazarDesdeHoja){
+    showNotif("Actualizá el panel para registrar el rechazo de forma segura.","err");return false;
   }
-  var n=_hrNums(cli);
-  if(n.pagado>0.01){
-    showNotif("El pedido tiene un cobro cargado. Corregí el cobro antes de rechazarlo definitivamente.","warn");
-    return;
-  }
-  var ahora=new Date().toISOString();
-  var quien=(currentUser&&(currentUser.name||currentUser.id))||"";
-  var datos={rechazado:true,rechazadoEn:ahora,motivoRechazo:motivo||"",rechazadoPor:quien,entregado:false,rechazoConfirmado:false};
-  Object.keys(datos).forEach(function(k){ cli[k]=datos[k]; });
-  try{
-    await fbPatchQ("empresas/"+empresaKey+"/rutas/"+rk+"/clientes/"+ck,datos,"Rechazado desde hoja de ruta: "+(cli.nom||""));
-  }catch(err){
-    showNotif("No se pudo guardar el rechazo. Revisá la conexión.","err");
-    return;
-  }
-  _auditar("editar","rechazo",ck,"Rechazó el pedido de "+(cli.nom||"")+" desde Hoja de Ruta");
-  if(typeof renderRutas==="function") renderRutas();
-  await _confirmarRechazo(rk,ck,{sinPregunta:true});
+  return window.RepartoRevision.rechazarDesdeHoja(rk,ck);
 }
 
 function _meMotivoRechazo(){
   return new Promise(function(resolve){
     var ov=document.createElement("div");
+    ov.id="motivo-rechazo-overlay";
     ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:100060;display:flex;align-items:flex-end;justify-content:center";
     var motivos=[
       {texto:"Cliente ausente",valor:"Cliente ausente"},
@@ -44281,10 +44380,10 @@ async function _rvtGuardarVisita(){
 <script src="stock-integridad-v3.js?v=20260930-1"></script>
 <script src="stock-operaciones-v2.js?v=20260929-1"></script>
 <script src="remito-diseno-v2.js?v=20261118-2"></script>
-<script src="sync-avisos-v1.js?v=20261130-1"></script>
+<script src="sync-avisos-v1.js?v=20261201-1"></script>
 <script src="iclap-catalogo-v1.js?v=20261119-2"></script>
 <script src="pedidos-proveedor-v2.js?v=20261119-3"></script>
-<script src="reparto-revision-v1.js?v=20261120-1"></script>
+<script src="reparto-revision-v1.js?v=20261201-1"></script>
 <script src="ruta-historial-v1.js?v=20261120-1"></script>
 <script src="ruta-consolidado-v1.js?v=20261125-1"></script>
 <script src="recaudacion-ruta-v1.js?v=20261125-1"></script>

@@ -11,10 +11,13 @@
     REVISION_CAMBIO_EN_OTRO_DISPOSITIVO:'Otro administrador ya cambió esta nota. Actualizá antes de decidir.',
     REVISION_NOTA_RESUELTA:'Esta nota ya fue resuelta. No se puede volver a aplicar.',
     REVISION_NOTA_AMBIGUA:'Hay dos notas históricas con la misma identidad. Revisalas antes de modificar importes o stock.',
-    REVISION_RECHAZO_YA_RESUELTO:'Este rechazo ya fue resuelto en otro dispositivo.',
+    REVISION_RECHAZO_YA_RESUELTO:'El servidor no tiene un rechazo pendiente para este pedido. Actualizá la hoja para ver su estado.',
     REVISION_CANTIDAD_SUPERA_PEDIDO:'La devolución supera la cantidad disponible del pedido.',
     REVISION_PRODUCTO_NO_PERTENECE_AL_PEDIDO:'Elegí un producto que pertenezca a este pedido.',
-    REVISION_PEDIDO_CON_COBROS:'El pedido tiene cobros registrados. Revisalos antes de rechazarlo.',
+    REVISION_PEDIDO_CON_COBROS:'El servidor tiene cobros registrados en este pedido. Revisá el pago antes de rechazarlo; no se descontó nada.',
+    REVISION_STOCK_YA_DEVUELTO_REVISAR:'El stock de este pedido ya figura devuelto. Revisá el historial antes de intentar resolverlo otra vez.',
+    REVISION_BACKUP_RECHAZADO_REVISAR:'El pedido ya figura rechazado o con stock devuelto en Backup. Revisá el historial allí antes de reactivarlo. No se cambió la hoja de ruta.',
+    REVISION_BACKUP_NO_CONFIRMADO:'No se pudo comprobar el pedido vinculado en Backup. Actualizá y revisá el vínculo antes de resolver el rechazo.',
     REVISION_PRODUCTO_SIN_CODIGO:'Este producto no tiene un código de stock. Corregí el pedido antes de aprobar la devolución.',
     REVISION_RESOLVER_ROTURAS_PRIMERO:'Revisá primero las roturas pendientes: la mercadería rota no puede volver al stock al rechazar el pedido completo.',
     REVISION_PEDIDO_AMBIGUO:'Hay más de un pedido vinculado posible. Revisá el vínculo en Backup antes de confirmar.',
@@ -66,36 +69,81 @@
   }
   async function resolverRechazo(rk,ck,aprobar,opts){
     if(!admin()){w.showNotif('Solo el admin puede resolver rechazos','err');return false;}
-    var c=w.rutasData&&w.rutasData[rk]&&w.rutasData[rk].clientes&&w.rutasData[rk].clientes[ck];if(!c)return false;
-    var k=rk+'|'+ck;if(ocupadas[k])return false;ocupadas[k]=true;
+    var c=w.rutasData&&w.rutasData[rk]&&w.rutasData[rk].clientes&&w.rutasData[rk].clientes[ck];
+    if(!c){w.showNotif('No se encontró la parada. Actualizá la hoja y abrí de nuevo el aviso.','err');return false;}
+    if(!navigator.onLine||(w._offlineQueue||[]).some(function(op){var d=op.data||{};return op.method==='REPARTO_REPORTE'&&d.rutaId===rk&&d.cliId===ck;})){
+      w.showNotif('El rechazo debe estar sincronizado para resolverlo. El aviso queda pendiente.','warn');return false;
+    }
+    if(aprobar&&w._esMotivoReprogramacion(c.motivoRechazo)){
+      w.showNotif('Usá Reprogramar para cambiar la fecha sin devolver stock.','warn');return false;
+    }
+    var k=rk+'|'+ck,empresa=w._sbEmpId;if(ocupadas[k])return false;ocupadas[k]=true;
     try{
       if(!(opts&&opts.sinPregunta)&&!(await w._confirmar({icono:'📋',titulo:aprobar?'Aprobar rechazo del pedido':'No aprobar el rechazo',mensaje:aprobar?'El stock pendiente vuelve y el pedido se anula en una sola operación. No se duplican devoluciones ya aplicadas.':'El pedido vuelve a quedar pendiente de entrega, sin devolución de stock ni anulación de la venta.',ok:aprobar?'Aprobar rechazo':'No aprobar',persistente:true})))return false;
+      if(w._sbEmpId!==empresa)return false;
+      var pedido=c.pedidoId||c.pedido_id;
+      if(!aprobar&&pedido){
+        // No desestimar desde la hoja una baja parcial de una versión anterior:
+        // quitar la marca no repone la venta ni vuelve a reservar la mercadería.
+        var filas=await w._sbGetRaw('backup_pedidos','select=id,estado,stock_devuelto&id=eq.'+encodeURIComponent(String(pedido))+'&empresa_id=eq.'+encodeURIComponent(String(empresa))+'&limit=1');
+        if(w._sbEmpId!==empresa)return false;
+        if(!Array.isArray(filas)||!filas[0]||String(filas[0].id)!==String(pedido))throw Error('REVISION_BACKUP_NO_CONFIRMADO');
+        if(filas[0].stock_devuelto===true||filas[0].estado==='rechazado')throw Error('REVISION_BACKUP_RECHAZADO_REVISAR');
+      }
       await solicitar(rk,ck,aprobar?'confirmar_rechazo':'desestimar_rechazo');
       if(typeof w.cargarBackupFirebase==='function')Promise.resolve(w.cargarBackupFirebase()).catch(function(){});
       w.showNotif(aprobar?'Rechazo aprobado y confirmado':'Rechazo no aprobado. El pedido sigue vigente.','ok');return true;
     }catch(e){w.showNotif(error(e),'err');return false;}finally{delete ocupadas[k];}
   }
+  async function guardarAvisoRechazo(rk,ck,cli,motivo){
+    var id='rr_'+Date.now()+'_'+Math.random().toString(36).slice(2,10),datos={id:id,motivo:motivo||'Rechazó la mercadería'};
+    if(navigator.onLine){
+      try{await solicitar(rk,ck,'notificar_rechazo',datos);return true;}
+      catch(e){
+        if(e.status||!(/failed to fetch|network|load failed|timeout|sin conexi[oó]n/i.test(String(e.message||''))||e.name==='AbortError'))throw e;
+      }
+    }
+    await w._enqueue('REPARTO_REPORTE','empresas/'+w.empresaKey+'/rutas/'+rk+'/clientes/'+ck,{rutaId:rk,cliId:ck,datos:datos},'Avisar rechazo al administrador');
+    Object.assign(cli,{rechazado:true,rechazoConfirmado:false,motivoRechazo:datos.motivo,rechazadoEn:new Date().toISOString(),entregado:false});
+    if(typeof w._guardarRutasOffline==='function')w._guardarRutasOffline();
+    return false;
+  }
+  async function rechazarDesdeHoja(rk,ck){
+    if(!admin()){w.showNotif('Solo el admin puede rechazar desde Hoja de Ruta. Reparto puede enviar un aviso.','err');return false;}
+    var r=w.rutasData&&w.rutasData[rk],c=r&&r.clientes&&r.clientes[ck];
+    if(!c){w.showNotif('No se encontró el pedido. Actualizá la hoja.','err');return false;}
+    if(c.rechazado||c.rechazoConfirmado){w.showNotif('Este pedido ya tiene un rechazo registrado. Revisá su estado en la hoja.','info');return false;}
+    var k=rk+'|'+ck,confirmado=false,empresa=w._sbEmpId;
+    if(ocupadas[k])return false;ocupadas[k]=true;
+    try{
+      var motivo=await w._meMotivoRechazo();if(motivo===null||empresa!==w._sbEmpId)return false;
+      if(w._esMotivoReprogramacion(motivo)){
+        w._abrirReprogramacionPedido(rk,ck,c,function(dst){w.rutaAbierta=dst;w.renderRutas();});return false;
+      }
+      if(typeof w._hrNums==='function'&&w._hrNums(c).pagado>0.01){w.showNotif(error('REVISION_PEDIDO_CON_COBROS'),'warn');return false;}
+      confirmado=await guardarAvisoRechazo(rk,ck,c,motivo);
+      if(!confirmado){refrescar();w.showNotif('Aviso guardado en este dispositivo. Podrás aprobarlo cuando sincronice.','warn');}
+    }catch(e){w.showNotif(error(e),'err');return false;}finally{delete ocupadas[k];}
+    // No se intenta aprobar hasta tener el aviso confirmado por la base.
+    return confirmado&&empresa===w._sbEmpId?resolverRechazo(rk,ck,true):false;
+  }
   async function notificarRechazo(i){
     var p=(w._mapaParadas||[])[i];if(!p)return;
-    var rk=w._rutaMapaKey,ck=p.cliKey,k=rk+'|'+ck;if(ocupadas[k])return;ocupadas[k]=true;
+    var rk=w._rutaMapaKey,ck=p.cliKey,k=rk+'|'+ck,empresa=w._sbEmpId;if(ocupadas[k])return;ocupadas[k]=true;
     try{
       if(p.cli.rechazado){w.showNotif('El rechazo ya está registrado para revisión','info');return;}
-      var motivo=await w._meMotivoRechazo();if(motivo===null)return;
+      var motivo=await w._meMotivoRechazo();if(motivo===null||empresa!==w._sbEmpId)return;
       if(w._esMotivoReprogramacion(motivo)){w._meReprogramar(i);return;}
-      var id='rr_'+Date.now()+'_'+Math.random().toString(36).slice(2,10),datos={id:id,motivo:motivo};
-      if(navigator.onLine)await solicitar(rk,ck,'notificar_rechazo',datos);
-      else{
-        await w._enqueue('REPARTO_REPORTE','empresas/'+w.empresaKey+'/rutas/'+rk+'/clientes/'+ck,{rutaId:rk,cliId:ck,datos:datos},'Avisar rechazo al administrador');
-        Object.assign(p.cli,{rechazado:true,rechazoConfirmado:false,motivoRechazo:motivo,rechazadoEn:new Date().toISOString(),entregado:false});
-        if(typeof w._guardarRutasOffline==='function')w._guardarRutasOffline();
-      }
-      w.renderParadas(w._mapaParadas);refrescar();w.showNotif(navigator.onLine?'Rechazo guardado. El admin debe revisarlo.':'Guardado en este dispositivo. El admin lo recibirá al recuperar conexión.','ok');
+      var confirmado=await guardarAvisoRechazo(rk,ck,p.cli,motivo);
+      w.renderParadas(w._mapaParadas);refrescar();w.showNotif(confirmado?'Rechazo guardado. El admin debe revisarlo.':'Guardado en este dispositivo. El admin lo recibirá cuando sincronice.',confirmado?'ok':'warn');
     }catch(e){w.showNotif(error(e),'err');}finally{delete ocupadas[k];}
   }
   async function actualizar(){
     if(cargando||!admin()||!navigator.onLine||document.visibilityState==='hidden'||Object.keys(ocupadas).length||!w._sbEmpId)return;
+    function trabajando(){return (w._tabActual==='hoja'||w._tabActual==='mapa-entregas')&&typeof w._vistaTrabajoEnUso==='function'&&w._vistaTrabajoEnUso(w._tabActual);}
+    if(trabajando())return;
     cargando=true;var empresa=w._sbEmpId;
-    try{var all=await w._cargarRutasServidorSeguras();if(w._sbEmpId!==empresa)return;w.rutasData=w._filtrarRutasParaUsuario(all);refrescar();}catch(e){/* Conserva los avisos visibles; no declarar resuelto sin respuesta. */}finally{cargando=false;}
+    try{var all=await w._cargarRutasServidorSeguras();if(w._sbEmpId!==empresa||trabajando()||Object.keys(ocupadas).length)return;w.rutasData=w._filtrarRutasParaUsuario(all);refrescar();}catch(e){/* Conserva los avisos visibles; no declarar resuelto sin respuesta. */}finally{cargando=false;}
   }
   async function persistir(rk,ck,cli,meta){
     meta=meta||{};
@@ -119,6 +167,6 @@
       await solicitar(t.rk,t.ck,'retirar_nota',{nota:{id:n.id,ts:n.ts,codigo:n.codigo,producto:n.producto,cantidad:n.cantidad,motivo:n.motivo},esperado:'notificada'});w._devRenderList();
     }catch(e){w.showNotif(error(e),'err');}
   };
-  w.RepartoRevision={solicitar:solicitar,replayNota:replayNota,resolverNota:resolverNota,resolverRechazo:resolverRechazo,notificarRechazo:notificarRechazo,actualizar:actualizar,refrescar:refrescar,error:error};
+  w.RepartoRevision={solicitar:solicitar,replayNota:replayNota,resolverNota:resolverNota,resolverRechazo:resolverRechazo,rechazarDesdeHoja:rechazarDesdeHoja,notificarRechazo:notificarRechazo,actualizar:actualizar,refrescar:refrescar,error:error};
   setInterval(actualizar,15000);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')actualizar();});w.addEventListener('online',actualizar);
 })(window);

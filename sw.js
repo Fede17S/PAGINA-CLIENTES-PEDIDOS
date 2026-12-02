@@ -1,6 +1,6 @@
-// DISTRIBIX Service Worker v1.95 — pedidos durables sin conexión y módulos de rutas
-const CACHE_NAME = 'distribix-v1.95';
-const CACHE_STATIC = 'distribix-static-v1.95';
+// DISTRIBIX Service Worker v1.96 — sincronización y revisión de rutas
+const CACHE_NAME = 'distribix-v1.96';
+const CACHE_STATIC = 'distribix-static-v1.96';
 
 // Se conservan los nombres usados en GitHub. PANEL-index_15.html permite probar
 // directamente el archivo de desarrollo; si no existe en producción no bloquea
@@ -21,7 +21,7 @@ const APP_SHELL = PANEL_CANDIDATES.concat([
   './stock-integridad-v3.js',
   './remito-diseno-v2.js',
   './sync-avisos-v1.js',
-  './sync-avisos-v1.js?v=20261130-1',
+  './sync-avisos-v1.js?v=20261201-1',
   './iclap-catalogo-v1.js',
   './iclap-catalogo-v1.css',
   './pedidos-proveedor-v2.js',
@@ -29,6 +29,7 @@ const APP_SHELL = PANEL_CANDIDATES.concat([
   './panel-viewport-v1.js',
   './whatsapp-telefono-v1.js',
   './reparto-revision-v1.js',
+  './reparto-revision-v1.js?v=20261201-1',
   './ruta-historial-v1.js?v=20261120-1',
   './ruta-consolidado-v1.js?v=20261125-1',
   './recaudacion-ruta-v1.js?v=20261125-1',

@@ -55,6 +55,8 @@
       return 'Pedido guardado en este teléfono. Se enviará con los mismos productos y precios cuando vuelva la conexión.';
     }
     if(stock(op))return 'Movimiento antiguo de productos o stock. Está detenido para revisión manual; no se aplicará automáticamente.';
+    if(op.method==='DELETE'&&/\bcobranza_(avisos|intereses)_v1_ruta_cliente_id_fkey\b/i.test(d.mensaje))return 'La baja no se aplicó: hay un aviso o interés de cobranza vinculado. El pedido y su historial se conservan. Revisalo en la cuenta corriente; no hace falta repetir el borrado para sincronizar cobros de otras paradas.';
+    if(op.method==='REPARTO_REPORTE'&&/\bREVISION_PEDIDO_CON_COBROS\b/.test(d.mensaje))return 'El servidor no registró este rechazo porque el pedido tiene un cobro. Revisá ese pago antes de tomar otra decisión. No se devolvió stock.';
     if(d.codigo==='23503'||/foreign key/i.test(d.mensaje))return /ruta_clientes_ruta_id_fkey|ruta_id/i.test(d.mensaje+' '+d.detalles)
       ?'La hoja de ruta de destino ya no existe o no está disponible. Actualizá las rutas y revisá el destino antes de reintentar.'
       :'El cambio hace referencia a un registro que no existe o ya no está disponible. Requiere revisar los datos relacionados.';
@@ -124,6 +126,9 @@
     if(!navigator.onLine){notify('Necesitás conexión para reintentar.',true);return;}
     var ops=queue(),target=ops.find(function(x){return x.id===id;});if(!target)return;
     if(stock(target)){notify('Este movimiento requiere revisión de stock; no se reintenta desde aquí.',true);return;}
+    if(typeof w._conflictoRutaEnCola==='function'&&w._conflictoRutaEnCola(target)){
+      notify('Primero revisá el pedido en su hoja de ruta. Este cambio no se puede repetir desde el aviso.',true);return;
+    }
     if(target.method==='PEDIDO_LOCAL'){
       if(typeof w._syncPendingBackups==='function') await w._syncPendingBackups(true,id);
       render();
@@ -214,8 +219,9 @@
       card.append(technical(op));
       var actions=node('div',null,'sa-actions');
       var send=button('Avisar al programador',function(){showReport(op);});actions.append(send);
-      if(!stock(op)){var re=button(op.method==='PEDIDO_LOCAL'?'Reintentar pedido':'Reintentar en orden',function(){retry(op.id);});re.disabled=(op.method==='PEDIDO_LOCAL'?!!w._bkSyncBusy:!!w._isSyncing)||!navigator.onLine;actions.append(re);}
-      else if(w.StockSeguro&&canArchive()){actions.append(button('Revisar movimientos antiguos',async function(){await w.StockSeguro.revisarPendientes();render();}));}
+      var conflicto=typeof w._conflictoRutaEnCola==='function'&&w._conflictoRutaEnCola(op);
+      if(!stock(op)&&!conflicto){var re=button(op.method==='PEDIDO_LOCAL'?'Reintentar pedido':'Reintentar en orden',function(){retry(op.id);});re.disabled=(op.method==='PEDIDO_LOCAL'?!!w._bkSyncBusy:!!w._isSyncing)||!navigator.onLine;actions.append(re);}
+      else if(stock(op)&&w.StockSeguro&&canArchive()){actions.append(button('Revisar movimientos antiguos',async function(){await w.StockSeguro.revisarPendientes();render();}));}
       if(canArchive()&&op.method!=='PEDIDO_LOCAL'){var ar=button('Archivar operación fallida',function(){archive(op.id);});ar.disabled=!!w._isSyncing||!op.ultimoError&&!op.errorDetalle;actions.append(ar);}
       card.append(actions);body.append(card);
     });

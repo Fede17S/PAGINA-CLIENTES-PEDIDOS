@@ -46,8 +46,8 @@ function build(){
   fetch:async()=>({ok:false,status:409,headers:{get:k=>k==='sb-request-id'?'request-id-1':null},text:async()=>JSON.stringify({code:'23503',message:'mensaje SQL',details:'detalle SQL',hint:'sugerencia SQL'})})};
  tc.window=tc;vm.createContext(tc);vm.runInContext(transport,tc);
  await assert.rejects(()=>tc._sbFetchTransporte('POST','/rest/v1/ruta_clientes?token=secreto',{}),e=>e.code==='23503'&&e.status===409&&e.details==='detalle SQL'&&e.endpoint==='/rest/v1/ruta_clientes'&&e.requestId==='request-id-1');
- // Cola real: errores permanentes no se repiten ni dejan pasar operaciones posteriores.
- const sync=panel.slice(panel.indexOf('async function _syncQueue(){'),panel.indexOf('/* ─ Banner ─ */',panel.indexOf('async function _syncQueue(){')));
+ // Conflictos sin alcance comprobable conservan la barrera general.
+ const sync=panel.slice(panel.indexOf('function _paradaDeOperacionRuta('),panel.indexOf('/* ─ Banner ─ */',panel.indexOf('async function _syncQueue(){')));
  const s=build();let replayed=0,timers=[];
  Object.assign(s.ctx,{_syncRetryTimer:null,_showSyncing:()=>{},_guardarRutasOffline:()=>{},_refrescarRutasEntreDispositivos:()=>{},cargarRutasFirebase:()=>{},
   _replayOfflineOp:async()=>{replayed++;throw error;},setTimeout:(fn,time)=>{timers.push(time);return 1;}});
