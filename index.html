@@ -779,7 +779,8 @@ html[data-theme="dark"] .theme-toggle-thumb {
     border-top-left-radius:22px; border-top-right-radius:22px;
     box-shadow:0 -8px 30px rgba(0,0,0,0.22);
     padding:10px 16px calc(20px + var(--safe-bottom));
-    max-height:72vh; overflow-y:auto;
+    max-height:72vh; max-height:72dvh; overflow-y:auto;
+    overscroll-behavior-y:contain; touch-action:pan-y;
     transform:translateY(110%);
     transition:transform .34s cubic-bezier(.25,.85,.3,1);
     -webkit-overflow-scrolling:touch;
@@ -3866,6 +3867,8 @@ input, select, textarea { font-size: max(16px, 1em) !important; }
   padding:20px; opacity:0; transition:opacity .18s ease;
 }
 .confirm-ov.show{ opacity:1 }
+/* La confirmación compartida se monta en body, por encima de tareas y devoluciones. */
+#confirm-overlay{ z-index:2147483646 }
 .confirm-card{
   background:var(--s1, var(--bg)); color:var(--text);
   border:1px solid var(--border); border-radius:16px;
@@ -4322,7 +4325,7 @@ a:focus-visible, button:focus-visible {
       <span class="sb-icon">⚙️</span>Configuración
     </button>
   </nav>
-  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.12.01-rutas1</div>
+  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.12.07-reparto1</div>
   <div id="sb-mobile-hint" style="display:none;padding:16px;text-align:center;color:var(--muted)">
     <div style="font-size:30px;margin-bottom:8px">👇</div>
     <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:3px">Navegá desde abajo</div>
@@ -5037,6 +5040,11 @@ _sysAlertMount();
   </div>
 
   <!-- Toolbar de selección múltiple (oculto por defecto) -->
+  <label id="bk-alcance-wrap" style="display:none">Mostrar
+    <select id="bk-alcance" onchange="_bkCambiarAlcance(this.value)">
+      <option value="mios">Mis pedidos</option><option value="equipo">Pedidos del equipo</option>
+    </select>
+  </label>
   <div id="bk-select-toolbar" style="display:none;background:var(--accent);border-radius:10px;padding:10px 14px;margin-bottom:10px;display:none;align-items:center;gap:10px;flex-wrap:wrap">
     <span id="bk-sel-count" style="color:#fff;font-weight:700;font-size:13px;flex:1">0 seleccionados</span>
     <button onclick="_bkSelAll()" style="background:rgba(255,255,255,.2);color:#fff;border:none;border-radius:7px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit">☑ Todos</button>
@@ -5262,11 +5270,24 @@ _sysAlertMount();
     </div>
   </div>
 
+  <div class="rp-mobile-switch" hidden>
+    <button type="button" class="btn btn-ghost" id="rp-show-list" aria-pressed="true">Paradas</button>
+    <button type="button" class="btn btn-ghost" id="rp-show-map" aria-pressed="false">Mapa</button>
+  </div>
+
   <!-- Map + list split -->
   <div class="me-split">
     <!-- Map -->
     <div class="me-map-wrap">
+      <div class="rp-map-top" hidden>
+        <div class="rp-map-caption"><b>Mapa del reparto</b><small id="rp-map-label" aria-live="polite">Elegí una parada para verla en el mapa.</small></div>
+        <button type="button" class="btn btn-ghost" id="rp-follow" aria-pressed="false">Seguir mi ubicación</button>
+      </div>
       <div id="mapa-leaflet" class="me-map"></div>
+      <div class="rp-map-bottom" hidden>
+        <small>El trazado interno es orientativo. Los giros están disponibles en el navegador externo.</small>
+        <button type="button" class="btn btn-ghost" id="rp-external">Abrir navegador externo</button>
+      </div>
       <!-- Legend overlay on map -->
       <div id="mapa-legend" style="display:none;position:absolute;bottom:12px;left:12px;background:rgba(255,255,255,.93);border-radius:10px;padding:8px 12px;font-size:11px;z-index:500;box-shadow:0 2px 10px rgba(0,0,0,.15)">
         <div style="font-weight:700;margin-bottom:5px;color:var(--text)">Leyenda</div>
@@ -8022,7 +8043,6 @@ function _sbFetchTransporte(method, path, body){
   if(controller) opts.signal = controller.signal;
   return fetch(SB_URL+path, opts)
     .then(function(r){
-      if(timer) clearTimeout(timer);
       if(!r.ok) return r.text().then(function(t){
         var msg = t||String(r.status);
         var parsed=null;
@@ -8042,10 +8062,9 @@ function _sbFetchTransporte(method, path, body){
       return r.json();
     })
     .catch(function(e){
-      if(timer) clearTimeout(timer);
       if(e.name==="AbortError") throw new Error("Timeout — conexión muy lenta. Reintentá con mejor señal.");
       throw e;
-    });
+    }).finally(function(){ if(timer) clearTimeout(timer); }); // incluye la descarga del cuerpo
 }
 // ===== LOG DE AUDITORÍA =====
 // Registra una acción importante (crear/editar/borrar). No frena la app si falla.
@@ -8760,19 +8779,21 @@ function sbGet(table, params){
 // Precalentar cache: guardar tablas críticas con select=* al iniciar
 async function _precalentarCacheOffline(){
   if(!_sbEmpId || !navigator.onLine) return;
+  var scopeInicio=_pedidoLocalScope();
   var tablas = [
     ["usuarios",   "select=*&empresa_id=eq."+_sbEmpId+"&order=name.asc"],
     ["productos",  "select=*&empresa_id=eq."+_sbEmpId+"&order=nombre.asc"],
-    ["backup_pedidos","select=*&empresa_id=eq."+_sbEmpId+"&order=fecha.desc&limit=300"],
     ["listas_precios","select=*&empresa_id=eq."+_sbEmpId],
     ["stock",      "select=*&empresa_id=eq."+_sbEmpId],
     ["rutas",      "select=id,nombre,fecha,repartidor_id,repartidor_nom,hr_num,zona_id,finalizada,finalizada_en&empresa_id=eq."+_sbEmpId+"&order=fecha.desc&limit=120"],
     ["ruta_clientes","select=id,ruta_id,cliente_id,nom,importe,tipo_comprobante,efectivo,transferencia,modo,items,fecha,firmado_en,pagos_adicionales,devoluciones,entregado,entregado_en,audit_log,remito_num,lista,obs,dsc_general,pedido_id,rechazado,rechazado_en,motivo_rechazo,rechazado_por,rechazo_confirmado,reprogramado_de,reprogramado_en&empresa_id=eq."+_sbEmpId+"&order=created_at.desc&limit=1600"],
   ];
   for(var i=0;i<tablas.length;i++){
+    if(scopeInicio!==_pedidoLocalScope()) return;
     var t=tablas[i];
     try{
       var data = await _sbGetRaw(t[0], t[1]);
+      if(scopeInicio!==_pedidoLocalScope()) return;
       if(data != null){
         _sbCacheSave(t[0], t[1], data);
         if(t[0]==="usuarios" && typeof _cargarClientesDesdeCache==="function") _cargarClientesDesdeCache(data);
@@ -10862,11 +10883,17 @@ async function _sbDelProvMov(id){
 }
 
 async function _sbGetBackup(soloId){
-  // Para aprobar en lote, verificar el pedido en el servidor, sin caché.
-  var rows = await (soloId?_sbGetRaw:sbGet)("backup_pedidos",
-    "select=*&empresa_id=eq."+_sbEmpId+(soloId?"&id=eq."+encodeURIComponent(soloId)+"&limit=1":"&order=fecha.desc&limit=500")
+  if(!currentUser||!_sbEmpId)throw new Error("Se necesita una sesión para leer pedidos.");
+  // La lista de Backup es de ventas. Reparto obtiene las paradas y el detalle
+  // del pedido asignado en Hoja de Ruta, no necesita precargar todas las ventas.
+  var propios=!_bkPuedeAprobar();
+  var uid=String(currentUser.id||currentUser.uid||"");
+  if(propios&&!uid)return {};
+  var rows = await _sbGetRaw("backup_pedidos",
+    "select=*&empresa_id=eq."+encodeURIComponent(_sbEmpId)+(propios?"&usuario=eq."+encodeURIComponent(uid):"")+
+    (soloId?"&id=eq."+encodeURIComponent(soloId)+"&limit=1":"&order=fecha.desc&limit=500")
   );
-  if(!rows || !rows.length) return null;
+  if(!Array.isArray(rows)) throw new Error("El servidor no confirmó la lista de pedidos.");
   var r={};
   rows.forEach(function(b){
     r[b.id]={
@@ -14017,6 +14044,7 @@ function _setPanelBranding(){
 }
 function iniciarApp(){
   _dashStockIntentado = false;  // estado limpio por empresa
+  _backupCache=getBackups();
   if(typeof _initBackButton==="function") _initBackButton();
   document.getElementById("login-screen").style.display="none";
   document.getElementById("app").classList.add("on");
@@ -14538,7 +14566,11 @@ function _initBackButton(){
   try{
     var C=window.Capacitor;
     if(!(C && C.Plugins && C.Plugins.App)) return;
+    if(_initBackButton.registrado)return;
+    _initBackButton.registrado=true;
     C.Plugins.App.addListener("backButton", function(){
+      if(_navFabOpen){ _closeNavFab(); return; }
+      if(_confirmarResolver && document.querySelector("#confirm-overlay.show")){ _confirmarResolver(false); return; }
       // 1) Si hay un modal abierto, cerrarlo
       var modalAbierto=document.querySelector(".modal-bg.open");
       if(modalAbierto){ if(modalAbierto.id==="modal-tienda-acceso")_tiendaAccesoCerrar();else modalAbierto.classList.remove("open");return; }
@@ -14557,10 +14589,10 @@ function _initBackButton(){
 }
 
 function _bnGo(id){
-  if(id==="catalogo-vivo"){ _closeNavFab(); if(typeof _cvIniciar==="function") _cvIniciar(); return; }
+  _closeNavFab(); // liberar el fondo incluso si una pantalla tarda o falla al cargar
+  if(id==="catalogo-vivo"){ if(typeof _cvIniciar==="function") _cvIniciar(); return; }
   var sbBtn = document.getElementById("nav-"+id);
   verTab(id, sbBtn||null);
-  _closeNavFab();
   _bnSyncActive();
 }
 
@@ -16872,7 +16904,8 @@ function _cvDesbloquearFondoDetalle(){
 }
 function _cvBackGuard(){ var ov=document.getElementById("catalogo-vivo"); if(ov && ov.style.display!=="none"){ try{ history.pushState({cv:1},""); }catch(e){} } }
 function _cvProdIdEnc(id){ return encodeURIComponent(String(id==null?"":id)).replace(/'/g,"%27"); }
-function _cvProdPorId(id){ id=String(id==null?"":id); return (dbStock||[]).find(function(p){return String(p.id)===id;})||null; }
+var _cvProductos=[], _cvExistencias={}, _cvLectura=0;
+function _cvProdPorId(id){ id=String(id==null?"":id); return _cvProductos.find(function(p){return String(p.id)===id;})||null; }
 function _cvNormalizarCodigo(v){
   try{ if(window.DistribixBarcode&&window.DistribixBarcode.normalizar) return window.DistribixBarcode.normalizar(v); }catch(e){}
   return String(v||"").replace(/[^0-9A-Za-z]/g,"").toUpperCase();
@@ -16881,14 +16914,12 @@ function _cvStockCantidad(p){
   if(!p) return null;
   var claves=[p.id,p.codigo].filter(Boolean).map(String);
   for(var i=0;i<claves.length;i++){
-    if(stockData && Object.prototype.hasOwnProperty.call(stockData,claves[i])) return +(stockData[claves[i]]||0);
+    if(Object.prototype.hasOwnProperty.call(_cvExistencias,claves[i])) return Number(_cvExistencias[claves[i]]);
   }
   return null;
 }
 function _cvDisponible(p){
-  if(typeof _ctrlStockOn==="function" && !_ctrlStockOn()) return true;
-  var n=_cvStockCantidad(p);
-  return n==null ? !(typeof _sinStock==="function"&&_sinStock(p.id)) : n>0;
+  return !!p && p.activo!==false && (!_ctrlStockOn() || _cvStockCantidad(p)>0);
 }
 function _cvOfertaInfo(p,lista){
   var normal=_precioDe(p,lista), vigente=(typeof _ofVigente==="function")?_ofVigente(p):false;
@@ -17000,17 +17031,53 @@ function _cvElegirClienteIdx(i){
 function _cvSinCliente(){ _cvLista="Clientes"; _cvCliNombre=""; _cvCliCancelar(); _cvAbrir(); }
 // Asegura que dbStock tenga ofertas/promos/precios por lista (igual que la tienda).
 // Si el catálogo se abrió directo del menú, dbStock puede ser una versión mínima sin esos datos.
-function _cvAsegurarDatos(cb){
-  var yaTiene = (dbStock||[]).some(function(p){ return p && p.ofertaActiva!==undefined && p.unidadVenta!==undefined; });
-  if(yaTiene){ if(cb)cb(); return; }
-  var prodOk = _prodData && Object.keys(_prodData).length && Object.values(_prodData).some(function(p){ return p && p.unidadVenta!==undefined; });
-  if(prodOk){ if(typeof _sincronizarDbStock==="function")_sincronizarDbStock(); if(cb)cb(); return; }
-  if(typeof _sbGetProductos==="function" && _sbEmpId){
-    _sbGetProductos(true).then(function(sbData){
-      if(sbData && Object.keys(sbData).length){ _prodData=sbData; if(typeof _sincronizarDbStock==="function")_sincronizarDbStock(); }
-      if(cb)cb();
-    }).catch(function(){ if(cb)cb(); });
-  } else { if(cb)cb(); }
+async function _cvAsegurarDatos(cb){
+  var seq=++_cvLectura, emp=_sbEmpId, user=currentUser, control=_ctrlStockOn();
+  function vigente(){return seq===_cvLectura&&emp===_sbEmpId&&user===currentUser;}
+  async function leerStock(){
+    var mapa=Object.create(null);
+    if(control){
+      for(var offset=0;;offset+=500){
+        if(!vigente()) throw new Error("Cambio de sesión");
+        var rows=await _sbGetRaw("stock","select=codigo,cantidad&empresa_id=eq."+encodeURIComponent(emp)+"&order=codigo.asc&limit=500&offset="+offset);
+        if(!Array.isArray(rows)) throw new Error("Stock no confirmado");
+        rows.forEach(function(s){mapa[s.codigo]=s.cantidad;});
+        if(rows.length<500)break;
+      }
+    }
+    return mapa;
+  }
+  var estado="No hay una copia disponible para esta empresa", productos=null, stock=null;
+  try{
+    if(!emp||!navigator.onLine) throw new Error("Sin conexión");
+    var datos=await Promise.all([_sbGetProductos(true,{soloRed:true}),leerStock()]);
+    if(!vigente())return;
+    productos=datos[0];stock=datos[1];
+    if(!productos)throw new Error("Catálogo no confirmado");
+    estado="Catálogo actualizado";
+    if(control) _idbSet("cv_stock_v1_"+emp,stock).catch(function(){});
+  }catch(e){
+    if(!vigente())return;
+    if(emp){
+      try{
+        var copia=await _idbGet("productos_v4_"+emp);
+        stock=control?await _idbGet("cv_stock_v1_"+emp):{};
+        if(!vigente())return;
+        if(control&&!stock){
+          var guardado=_sbCacheLoad("stock","");
+          if(Array.isArray(guardado)){
+            stock=Object.create(null);guardado.forEach(function(s){if(s.cantidad!=null)stock[s.codigo]=s.cantidad;});
+          }
+        }
+        productos=copia&&copia.data;
+        if(productos&&stock) estado="Copia guardada · disponibilidad sin verificar";
+      }catch(ignorado){}
+    }
+  }
+  if(!vigente())return;
+  _cvProductos=productos&&stock?_productosParaGrilla(productos).productos:[];
+  _cvExistencias=stock||{};
+  cb(estado);
 }
 function _cvOnScroll(){
   var ov=document.getElementById("catalogo-vivo"); if(!ov) return;
@@ -17026,14 +17093,17 @@ function _cvAbrir(){
   _cvFam=null; _cvQ=""; _cvCat=""; _cvFiltro="";
   var bi=document.getElementById("cv-buscar"); if(bi) bi.value="";
   var bc=document.getElementById("cv-search-clear"); if(bc) bc.style.display="none";
-  var sy=document.getElementById("cv-sync-text"); if(sy) sy.textContent="Precios actualizados ahora";
+  var sy=document.getElementById("cv-sync-text"); if(sy) sy.textContent="Consultando el catálogo…";
   _cvCancelarSalir();
   ov.style.display="block";
   if(window.IClapCatalogo) window.IClapCatalogo.panelAbrir();
   document.body.style.overflow="hidden";
   ov.scrollTop=0;
-  _cvRenderCats(); _cvRenderFiltros(); _cvRender();
-  _cvAsegurarDatos(function(){ _cvRenderCats(); _cvRenderFiltros(); _cvRender(); var s=document.getElementById("cv-sync-text");if(s)s.textContent="Precios actualizados ahora"; });
+  _cvProductos=[];_cvExistencias={};_cvRenderCats();_cvRenderFiltros();
+  document.getElementById("cv-results-text").textContent="";
+  document.getElementById("cv-grid").textContent="Cargando productos…";
+  _cvCeldas=[];_cvShown=0;
+  _cvAsegurarDatos(function(estado){ _cvRenderCats(); _cvRenderFiltros(); _cvRender(); if(sy)sy.textContent=estado; });
   ov.removeEventListener("scroll", _cvOnScroll);
   ov.addEventListener("scroll", _cvOnScroll, {passive:true});
   ov.onpointerdown=_cvRegistrarActividad; ov.onkeydown=_cvRegistrarActividad;
@@ -17047,6 +17117,7 @@ function _cvAbrir(){
   }catch(e){}
 }
 function _cvCerrar(){
+  _cvLectura++;
   if(window.IClapCatalogo) window.IClapCatalogo.panelCerrar();
   var ov=document.getElementById("catalogo-vivo"); if(ov){ ov.style.display="none"; ov.removeEventListener("scroll", _cvOnScroll); }
   _cvCerrarDetalle(); _cvCerrarScanner(); _cvSalirPresentacion(false);
@@ -17058,6 +17129,7 @@ function _cvCerrar(){
 // Sale solamente de la vista que se le muestra al cliente. El operador sigue
 // dentro de Catálogo en vivo y puede elegir enseguida a la próxima persona.
 function _cvVolverAlSelector(){
+  _cvLectura++;
   if(window.IClapCatalogo) window.IClapCatalogo.panelCerrar();
   var ov=document.getElementById("catalogo-vivo");
   if(ov){ ov.style.display="none"; ov.removeEventListener("scroll", _cvOnScroll); }
@@ -17114,7 +17186,7 @@ function _cvVolver(){
 }
 function _cvRenderCats(){
   var cont=document.getElementById("cv-cats"); if(!cont) return;
-  var cats={}; (dbStock||[]).forEach(function(p){ var c=(p.cat||"").trim(); if(c) cats[c]=1; });
+  var cats={}; _cvProductos.filter(_cvDisponible).forEach(function(p){ var c=(p.cat||"").trim(); if(c) cats[c]=1; });
   var arr=Object.keys(cats).sort(function(a,b){return a.localeCompare(b);});
   var html='<button class="cv-cat-chip'+(_cvCat===""?" on":"")+'" onclick="_cvSetCat(\'\')">Todas</button>';
   html+=arr.map(function(c){ var ce=(""+c).replace(/'/g,"\\'").replace(/"/g,"&quot;"); return '<button class="cv-cat-chip'+(_cvCat===c?" on":"")+'" onclick="_cvSetCat(\''+ce+'\')">'+escHtml(c)+'</button>'; }).join("");
@@ -17122,7 +17194,7 @@ function _cvRenderCats(){
 }
 function _cvRenderFiltros(){
   var cont=document.getElementById("cv-filtros"); if(!cont)return;
-  var lista=_cvLista||"Clientes", base=(dbStock||[]).filter(function(p){return p&&p.activo!==false&&!_sinStock(p.id);});
+  var lista=_cvLista||"Clientes", base=_cvProductos.filter(_cvDisponible);
   var of=base.filter(function(p){return _cvTienePromo(p,lista);}).length;
   var nu=base.filter(function(p){return p.esNovedad===true;}).length;
   var st=base.filter(_cvDisponible).length;
@@ -17185,8 +17257,8 @@ function _cvRender(){
   var q=_cvQ;
   // Drill-in: variedades de una familia (pocas, se muestran todas)
   if(_cvFam){
-    var prodsF=(dbStock||[]).filter(function(p){
-      if(p.familia!==_cvFam||p.activo===false||_sinStock(p.id))return false;
+    var prodsF=_cvProductos.filter(function(p){
+      if(p.familia!==_cvFam||!_cvDisponible(p))return false;
       if(_cvFiltro==="oferta"&&!_cvTienePromo(p,lista))return false;
       if(_cvFiltro==="nuevo"&&p.esNovedad!==true)return false;
       if(_cvFiltro==="stock"&&!_cvDisponible(p))return false;
@@ -17203,9 +17275,8 @@ function _cvRender(){
     var rtf=document.getElementById("cv-results-text");if(rtf)rtf.textContent=prodsF.length+" variedad"+(prodsF.length===1?"":"es");
     return;
   }
-  var arr=(dbStock||[]).filter(function(p){
-    if(p.activo===false) return false;
-    if(_sinStock(p.id)) return false;   // control de stock activo → no se muestra al cliente
+  var arr=_cvProductos.filter(function(p){
+    if(!_cvDisponible(p)) return false;
     if(_cvCat && (p.cat||"").trim()!==_cvCat) return false;
     if(_cvFiltro==="oferta"&&!_cvTienePromo(p,lista))return false;
     if(_cvFiltro==="nuevo"&&p.esNovedad!==true)return false;
@@ -17259,7 +17330,7 @@ function _cvCambiarFoto(i){
 function _cvAbrirDetalle(pid,ev){
   if(ev){ev.stopPropagation();ev.preventDefault();}
   var p=_cvProdPorId(pid), modal=document.getElementById("cv-detalle-modal"), box=document.getElementById("cv-detalle");
-  if(!p||!modal||!box)return;
+  if(!_cvDisponible(p)||!modal||!box)return;
   var lista=_cvLista||"Clientes", inf=_cvOfertaInfo(p,lista), fotos=_cvFotosProducto(p); _cvDetalleFotos=fotos;
   var fotoHtml=fotos.length?'<img id="cv-detail-main" class="cv-detail-main" src="'+escHtml(fotos[0])+'" alt="'+escHtml(p.n||"")+'" onerror="this.style.display=\'none\'">':'<div class="cv-foto-ph" style="font-size:86px">📦</div>';
   var thumbs=fotos.length>1?'<div class="cv-detail-thumbs">'+fotos.map(function(src,i){return '<img class="cv-detail-thumb'+(i===0?' on':'')+'" src="'+escHtml(src)+'" onclick="_cvCambiarFoto('+i+')" alt="Vista '+(i+1)+'">';}).join("")+'</div>':'';
@@ -17273,8 +17344,8 @@ function _cvAbrirDetalle(pid,ev){
   }
   var qty=_cvStockCantidad(p), disponibilidad=(typeof _ctrlStockOn==="function"&&!_ctrlStockOn())?"Disponible para pedir":(qty==null?"Consultar disponibilidad":qty<=0?"Sin stock":qty<=5?"Pocas unidades":"Disponible");
   var caja=(p.unidadesBulto>1)?(p.unidadBulto||"Bulto")+" x"+p.unidadesBulto:"Unidad";
-  var related=(dbStock||[]).filter(function(x){
-    if(!x||String(x.id)===String(p.id)||x.activo===false||_sinStock(x.id))return false;
+  var related=_cvProductos.filter(function(x){
+    if(!_cvDisponible(x)||String(x.id)===String(p.id))return false;
     return p.familia?(x.familia===p.familia):(x.cat===p.cat);
   }).slice(0,6);
   var rel=related.length?'<div class="cv-related"><h4>También podés mostrarle</h4><div class="cv-related-row">'+related.map(function(x){var xi=_cvOfertaInfo(x,lista);return '<button class="cv-related-card" onclick="_cvAbrirDetalle(decodeURIComponent(\''+_cvProdIdEnc(x.id)+'\'),event)">'+(x.foto?'<img src="'+escHtml(x.foto)+'" alt="">':'<div style="height:72px;display:flex;align-items:center;justify-content:center;font-size:32px">📦</div>')+'<b>'+escHtml(x.n||"")+'</b><span>$'+fM(xi.precio)+'</span></button>';}).join("")+'</div></div>':'';
@@ -17306,7 +17377,7 @@ function _cvAbrirScanner(){
 }
 function _cvScanBuscarProducto(raw){
   var code=_cvNormalizarCodigo(raw); if(!code)return null;
-  return (dbStock||[]).find(function(p){return [p.codigoBarras,p.id,p.codigo].some(function(v){return v&&_cvNormalizarCodigo(v)===code;});})||null;
+  return _cvProductos.find(function(p){return _cvDisponible(p)&&[p.codigoBarras,p.id,p.codigo].some(function(v){return v&&_cvNormalizarCodigo(v)===code;});})||null;
 }
 function _cvScanProcesar(raw){
   var code=_cvNormalizarCodigo(raw);if(!code||code===_cvScanUltimo)return;_cvScanUltimo=code;
@@ -17820,7 +17891,7 @@ async function _pedConfirmarDescuentosFuertes(items,lista){
 // stock después de que el pedido quedó guardado de forma persistente.
 var _confirmandoPedidoStock=false;
 async function _confirmarPedido(){
-  if(_confirmandoPedidoStock) return;
+  if(_confirmandoPedidoStock){ showNotif("Ya estás revisando este pedido.","info"); return; }
   _confirmandoPedidoStock=true;
   try{
     _cartRevalidarPromos();
@@ -17831,6 +17902,9 @@ async function _confirmarPedido(){
     }
     _cerrarCartModal();
     await generarPDF('pedido');
+  }catch(e){
+    console.warn("[Pedido] preparar:",e&&e.message);
+    showNotif("No se pudo preparar el pedido: "+(e.message||"revisá el carrito")+". El carrito sigue en pantalla.","err");
   }finally{
     _confirmandoPedidoStock=false;
   }
@@ -18667,10 +18741,14 @@ function _pedidoRestaurarBorrador(){
   }catch(e){console.warn("[Pedido] No se pudo recuperar el borrador",e&&e.message);}
 }
 async function _prepararPedidoSinPdf(){
-  if(_pedidoCaptura||!ordenes.ped.length) return;
+  if(_pedidoCaptura){showNotif("Ya estamos guardando el pedido anterior.","info");return;}
+  if(!ordenes.ped.length){showNotif("Agregá al menos un producto antes de finalizar.","warn");return;}
+  if(!_pedidoLocalScope()){showNotif("No se pudo identificar la sesión para guardar el pedido. No cierres la app ni borres el carrito.","err");return;}
   if(!(await _pedConfirmarDescuentosFuertes(ordenes.ped,tipoLista.ped||"Clientes"))) return;
   _pedidoRestaurarBorrador();
-  if(!ordenes.ped.length||!_pedidoGuardarBorrador()) return;
+  if(!ordenes.ped.length||!_pedidoGuardarBorrador()){
+    showNotif("No se pudo guardar el borrador. No se envió el pedido; revisá la sesión y el espacio disponible.","err");return;
+  }
   var f=JSON.parse(JSON.stringify(_pedidoFormulario())), items=f.items, dg=f.descuento;
   var bruto=items.reduce(function(s,i){
     return s+(i.ofAplicada&&i.ofNormal?i.ofNormal:i.promoAplicada&&i.promoNormal?i.promoNormal:i.p)*i.c;
@@ -24248,18 +24326,34 @@ var _backupCache = []; // caché en memoria — siempre vigente
 var _bkSaving    = false;
 var _bkPendingQueue = []; // cola de reintentos
 
-function getBkKey(){ return "dm_bk_"+(empresaKey||"x"); }
+function getBkKey(){return _pedidoLocalScope()+":backup:"+(_bkPuedeAprobar()?"equipo":"propio");}
+var _bkScopeCache="";
+function _bkPropio(bk){
+  return !!(bk && currentUser && String(bk.usuario||"")!=="" && String(bk.usuario)===String(currentUser.id||currentUser.uid));
+}
 
 function getBackups(){
+  if(!_pedidoLocalScope())return [];
+  var key=getBkKey();
+  if(_bkScopeCache!==key){_backupCache=[];_bkScopeCache=key;}
   // 1) Usar caché en memoria si está disponible
   if(_backupCache && _backupCache.length) return _backupCache;
   // 2) Fallback localStorage
-  try{ return JSON.parse(localStorage.getItem(getBkKey()))||[]; }
+  try{
+    var raw=localStorage.getItem(key);
+    if(raw!==null)return JSON.parse(raw)||[];
+    // Recuperar también pendientes históricos en equipos actualizados sin red.
+    var legacy=JSON.parse(localStorage.getItem("dm_bk_"+empresaKey)||"[]");
+    return _bkPuedeAprobar()?legacy:legacy.filter(_bkPropio);
+  }
   catch(e){ return []; }
 }
 
 function saveBackups(arr){
-  _backupCache = arr || [];
+  if(!_pedidoLocalScope())return;
+  _bkScopeCache=getBkKey();
+  arr=_bkPuedeAprobar()?(arr||[]):(arr||[]).filter(_bkPropio);
+  _backupCache = arr;
   // Guardar en localStorage sin fotos/base64 para no saturar quota
   try{
     var slim = arr.map(function(b){
@@ -24316,7 +24410,6 @@ function _bkAddToLocal(item){
   var idx = arr.findIndex(function(x){ return x.id===item.id; });
   if(idx>=0) arr[idx]=item; else arr.unshift(item);
   saveBackups(arr);
-  _backupCache = arr;
 }
 
 var _bkSyncBusy=false, _bkSyncTimer=null;
@@ -24363,22 +24456,33 @@ async function guardarBackup(item){
   var soloEste=_bkQueueGet().length===1;
   if(!navigator.onLine||!soloEste||_bkSyncBusy){_bkProgramarSync();return {confirmado:false};}
   _bkSyncBusy=true;
+  // La cola ya está en disco. Una señal lenta no debe retener el carrito:
+  // el único envío continúa con el mismo local_id, aun si ya empezó otro pedido.
+  var enSegundoPlano=false, timerLocal;
+  var pendienteLocal=new Promise(function(resolve){
+    timerLocal=setTimeout(function(){enSegundoPlano=true;resolve({confirmado:false});},2500);
+  });
+  var envio=(async function(){
   try{
     var op=_bkQueueGet()[0];
     var confirmado=await _bkEnviarGuardado(op,ctx);
     if(confirmado) Object.assign(item,op.data);
+    if(confirmado&&enSegundoPlano&&ctx===_pedidoLocalScope()) showNotif("Pedido sincronizado · remito "+item._remitoNum,"ok");
     return {confirmado:confirmado};
   }catch(e){
     if(_pedidoLocalScope()!==ctx) return {confirmado:false};
     // Si el servidor rechazó stock/disponibilidad y el usuario todavía tiene
     // el formulario, puede corregirlo. Si no, conservar el pedido para revisión.
-    if(e&&["STOCK_INSUFICIENTE","PEDIDO_NO_DISPONIBLE"].includes(e.code)&&_pedidoBorradorIgual(item._firmaFormulario)){
+    if(!enSegundoPlano&&e&&["STOCK_INSUFICIENTE","PEDIDO_NO_DISPONIBLE"].includes(e.code)&&_pedidoBorradorIgual(item._firmaFormulario)){
       try{ _bkQueueRemove(item.id); }catch(storageErr){ return {confirmado:false}; }
       throw e;
     }
     try{ _bkQueueActualizar(item.id,{ultimoError:String(e.message||e).slice(0,280),errorDetalle:{codigo:e.code,http:e.status},pausaSincronizacion:_bkErrorRevisar(e)}); }catch(storageErr){}
+    if(enSegundoPlano&&_bkErrorRevisar(e)) showNotif("Pedido guardado para revisión: "+(e.message||"el servidor no lo confirmó"),"warn");
     return {confirmado:false};
-  }finally{_bkSyncBusy=false;_updateBanner();_bkProgramarSync(12000);}
+  }finally{clearTimeout(timerLocal);_bkSyncBusy=false;_updateBanner();_bkProgramarSync(12000);}
+  })();
+  return Promise.race([envio,pendienteLocal]);
 }
 async function _syncPendingBackups(manual,id){
   var ctx=_pedidoLocalScope();
@@ -24411,19 +24515,23 @@ function sincronizarPendientesBackup(){ _syncPendingBackups(); }
 
 async function cargarBackupFirebase(){
   if(_bkLoteAprobacion || (!_sbEmpId && !empresaKey)) return;
+  var empresaInicio=_sbEmpId, usuarioInicio=currentUser;
   var revisionLote=_bkRevisionLoteAprobacion;
   var wrap=document.getElementById("backup-list");
+  function visible(){var sec=document.getElementById("backup");return !!(sec&&sec.classList.contains("active"));}
 
   // No reemplazar una lista visible por un esqueleto durante la actualización.
   var cached = getBackups();
-  if(cached.length) renderBackup();
-  else if(wrap) wrap.innerHTML = _skeletonCards(6, "pedido");
+  if(visible()){
+    if(cached.length)renderBackup();
+    else if(wrap)wrap.innerHTML=_skeletonCards(6,"pedido");
+  }
 
   if(!_sbEmpId){ renderBackup(); return; }
 
   try {
     var data = await _sbGetBackup();
-    if(revisionLote!==_bkRevisionLoteAprobacion) return;
+    if(revisionLote!==_bkRevisionLoteAprobacion||empresaInicio!==_sbEmpId||usuarioInicio!==currentUser) return;
     var remoteItems = data ? Object.values(data) : [];
     remoteItems.sort(function(a,b){ return (b.fecha||"").localeCompare(a.fecha||""); });
 
@@ -24436,15 +24544,15 @@ async function cargarBackupFirebase(){
     });
 
     saveBackups(remoteItems);
-    renderBackup();
+    if(visible())renderBackup();
 
     // Sincronizar pendientes si hay
     setTimeout(_syncPendingBackups, 1000);
   } catch(e){
+    if(empresaInicio!==_sbEmpId||usuarioInicio!==currentUser)return;
     console.warn('[Backup] Error cargando de Supabase:', e.message);
     // Mostrar lo que hay en caché
-    renderBackup();
-    showNotif("⚠️ Mostrando pedidos guardados localmente","warn");
+    if(visible()){renderBackup();showNotif("Mostrando los pedidos guardados en este equipo.","warn");}
   }
 }
 
@@ -24452,6 +24560,11 @@ async function cargarBackupFirebase(){
 
 // ══ BACKUP MULTI-SELECT ══
 var _bkSelectMode = false;
+var _bkAlcanceEquipo=false, _bkAlcanceScope="";
+function _bkCambiarAlcance(valor){
+  _bkAlcanceEquipo=valor==="equipo"&&_bkPuedeAprobar();
+  backupAbierto=null;_bkSelected.clear();renderBackup();
+}
 var _bkSelected   = new Set(); // Set de bk.id seleccionados
 var _bkLoteAprobacion = null, _bkRevisionLoteAprobacion = 0;
 var _bkCambiosAprobacion = new Set();
@@ -24584,6 +24697,9 @@ async function _bkReasignar(){
   var rutas = Object.entries(rutasData||{});
   if(!rutas.length){ showNotif("No hay hojas de ruta disponibles","err"); return; }
   var _bkSelArr=getBackups().filter(function(b){ return _bkSelected.has(b.id)||_bkSelected.has(b._sbId); });
+  if(_bkSelArr.some(function(b){return b.estado==="rechazado"||b.aprobado===false;})){
+    showNotif("Quitá de la selección los pedidos rechazados. No se mueven del recorrido original.","warn");return;
+  }
   var _bkYaAsignados=_bkSelArr.filter(function(b){ return !!b.rutaVinculadaId; });
   var _bkAvisoAsignados="";
   if(_bkYaAsignados.length){
@@ -24904,30 +25020,20 @@ function _importeRutaVigente(cli){
 }
 
 // Lleva a la sección Hoja de Ruta y abre la ruta vinculada al pedido
-function _irAHojaRuta(rk){
+async function _irAHojaRuta(rk){
   if(!rk) return;
-  rutaAbierta = rk;
+  var emp=_sbEmpId;
   verTab("hoja", document.getElementById("nav-hoja"));
-  // Asegurar que las rutas estén cargadas y la ruta quede abierta
-  setTimeout(function(){
-    if(!rutasData || !rutasData[rk]){
-      if(typeof cargarRutasFirebase==="function") cargarRutasFirebase();
-    }
-    setTimeout(function(){
-      rutaAbierta = rk;
-      // Limpiar cualquier búsqueda activa que pudiera ocultar la lista
-      _rutaSearchQ = "";
-      var _inp = document.getElementById("ruta-buscar-cli"); if(_inp) _inp.value="";
-      var _res = document.getElementById("ruta-search-result"); if(_res) _res.style.display="none";
-      var _lst = document.getElementById("rutas-list"); if(_lst) _lst.style.display="";
-      if(typeof renderRutas==="function") renderRutas();
-      // Intentar hacer scroll a la ruta abierta
-      setTimeout(function(){
-        var card = document.querySelector('.ruta-card.open') || document.querySelector('[data-ruta-key="'+rk+'"]');
-        if(card && card.scrollIntoView) card.scrollIntoView({behavior:"smooth", block:"start"});
-      }, 150);
-    }, 350);
-  }, 80);
+  if(!document.getElementById("hoja").classList.contains("active")){
+    showNotif("Este perfil no tiene acceso a Hoja de Ruta.","info");return;
+  }
+  _soloVerRuta=rk;
+  if(!rutasData[rk]) await cargarRutasFirebase({preservarVista:true});
+  if(_tabActual!=="hoja"||_sbEmpId!==emp||_soloVerRuta!==rk)return;
+  if(!rutasData[rk]){
+    _soloVerRuta=null;showNotif("Esta hoja no está disponible para este perfil o dispositivo.","warn");return;
+  }
+  _verSoloRuta(rk);
 }
 
 // Abre el flujo de mover/asignar un pedido puntual a una ruta
@@ -24950,6 +25056,9 @@ async function _confirmarReasignar(){
     return backups.find(function(x){return x.id===id||x._sbId===id;});
   }).filter(Boolean);
   var yaEnDestino=seleccionados.filter(function(b){return String(b.rutaVinculadaId||"")===String(rutaDestKey);});
+  if(seleccionados.some(function(b){return b.estado==="rechazado"||b.aprobado===false;})){
+    showNotif("Los pedidos rechazados no se reasignan.","warn");return;
+  }
   var moverDeOtra=seleccionados.filter(function(b){return b.rutaVinculadaId&&String(b.rutaVinculadaId)!==String(rutaDestKey);});
 
   if(yaEnDestino.length){
@@ -25000,20 +25109,21 @@ async function _confirmarReasignar(){
       // mismo cliente aunque tengan el mismo importe.
       // Esta consulta decide qué fila puede moverse. Debe ser estrictamente de
       // red: jamás usar el cache completo como fallback de una búsqueda puntual.
-      var existentes=await _sbGetRaw("ruta_clientes","select=id,ruta_id,pedido_id&empresa_id=eq."+_sbEmpId+
+      var existentes=await _sbGetRaw("ruta_clientes","select=id,ruta_id,pedido_id,rechazado,rechazo_confirmado&empresa_id=eq."+_sbEmpId+
         "&pedido_id=eq."+encodeURIComponent(String(pedidoId))+"&order=created_at.desc")||[];
       existentes=existentes.filter(function(r){ return String(r.pedido_id||"")===String(pedidoId); });
       if(existentes.length>1) throw new Error("Se detectaron varias paradas para el mismo pedido; no se borró ninguna");
 
       // Compatibilidad con paradas antiguas que todavía no tenían pedido_id.
       if(!existentes.length&&_oldRuta){
-        var qOld="select=id,ruta_id&empresa_id=eq."+_sbEmpId+"&ruta_id=eq."+_oldRuta+"&importe=eq."+total;
+        var qOld="select=id,ruta_id,rechazado,rechazo_confirmado&empresa_id=eq."+_sbEmpId+"&ruta_id=eq."+_oldRuta+"&importe=eq."+total;
         if(bk.clienteId) qOld+="&cliente_id=eq."+encodeURIComponent(bk.clienteId);
         var oldMatches=await _sbGetRaw("ruta_clientes",qOld)||[];
         if(oldMatches.length===1) existentes=oldMatches;
       }
 
       var enDestino=existentes.filter(function(r){return String(r.ruta_id)===String(rutaDestKey);});
+      if(existentes.some(function(r){return r.rechazado||r.rechazo_confirmado;}))throw Error("La parada tiene un rechazo; se conserva en su hoja original.");
       if(String(_oldRuta||"")===String(rutaDestKey)&&enDestino.length){
         // Toque accidental sobre la misma ruta: no modificar ni borrar nada.
         var keepSame=enDestino[0];
@@ -25036,7 +25146,7 @@ async function _confirmarReasignar(){
       };
       var keeper=existentes[0]||null, ck;
       if(keeper){
-        var movida=await sbPatch("ruta_clientes","id=eq."+keeper.id+"&empresa_id=eq."+_sbEmpId,payload);
+        var movida=await sbPatch("ruta_clientes","id=eq."+keeper.id+"&empresa_id=eq."+_sbEmpId+"&rechazado=not.is.true&rechazo_confirmado=not.is.true",payload);
         if(!movida||!movida[0]) throw new Error("Supabase no confirmo el movimiento dentro de la hoja de ruta");
         ck=movida[0].id||keeper.id;
       }else{
@@ -25052,7 +25162,7 @@ async function _confirmarReasignar(){
           var carrera=await _sbGetRaw("ruta_clientes","select=id,ruta_id&empresa_id=eq."+_sbEmpId+
             "&pedido_id=eq."+encodeURIComponent(String(pedidoId))+"&limit=1")||[];
           if(!carrera[0]) throw insertErr;
-          var movidaCarrera=await sbPatch("ruta_clientes","id=eq."+carrera[0].id+"&empresa_id=eq."+_sbEmpId,payload);
+          var movidaCarrera=await sbPatch("ruta_clientes","id=eq."+carrera[0].id+"&empresa_id=eq."+_sbEmpId+"&rechazado=not.is.true&rechazo_confirmado=not.is.true",payload);
           if(!movidaCarrera||!movidaCarrera[0]) throw insertErr;
           ck=movidaCarrera[0].id||carrera[0].id;
         }
@@ -25338,9 +25448,12 @@ function renderBackup(){
                     _tengoRol("vendedor") || _tengoRol("jefe-ventas") || _tengoRol("co-admin"));
 
   // Vendedor solo ve sus propios pedidos; armador y admin ven todos
-  if(!isAdminBk && currentUser){
-    all = all.filter(function(bk){ return (bk.usuario===currentUser.id)||(bk.usuarioNom===currentUser.id); });
-  }
+  var mixto=isAdminBk&&_tengoRol("vendedor")&&!_tengoRol("admin");
+  var scopeAlcance=String(_sbEmpId)+":"+(currentUser&&currentUser.id);
+  if(_bkAlcanceScope!==scopeAlcance){_bkAlcanceScope=scopeAlcance;_bkAlcanceEquipo=false;}
+  var selector=document.getElementById("bk-alcance-wrap");
+  if(selector){selector.style.display=mixto?"block":"none";document.getElementById("bk-alcance").value=_bkAlcanceEquipo?"equipo":"mios";}
+  if(!isAdminBk||(mixto&&!_bkAlcanceEquipo))all=all.filter(_bkPropio);
 
   // Buscador
   var q = (document.getElementById("bk-search")||{value:""}).value.toLowerCase().trim();
@@ -25402,6 +25515,14 @@ function renderBackup(){
   }
   var _bkListaNueva = document.createDocumentFragment();
   var _bkDetalleNuevo = null;
+  var clavePagina=JSON.stringify([_sbEmpId,currentUser&&currentUser.id,_bkTab,q]);
+  if(renderBackup.clavePagina!==clavePagina){renderBackup.clavePagina=clavePagina;renderBackup.limite=60;}
+  var cantidadTotal=arr.length;
+  if(!_bkDesktop){
+    var abiertoIdx=backupAbierto?arr.findIndex(function(b){return b.id===backupAbierto;}):-1;
+    renderBackup.limite=Math.max(renderBackup.limite,abiertoIdx+1);
+    arr=arr.slice(0,renderBackup.limite);
+  }
   arr.forEach(function(bk,idx){
     var isOpen = backupAbierto === bk.id;
     var d = new Date(bk.fecha);
@@ -25428,10 +25549,10 @@ function renderBackup(){
     // resúmenes viejos de descuentos: se reconstruyen desde los ítems vigentes.
     // Completar promociones sobre copias: dibujar una tarjeta nunca debe
     // modificar la foto original que luego valida la edición atómica.
-    var _bkItemsVista=(bk.items||[]).map(function(it){
+    var _bkItemsVista=isOpen?(bk.items||[]).map(function(it){
       return _completarPromoItemPedido(Object.assign({},it),bk.lista||"Clientes");
-    });
-    var _calcBkCard = _calcularPedidoUnico(Object.assign({},bk,{items:_bkItemsVista}));
+    }):[];
+    var _calcBkCard = _calcularPedidoUnico(bk);
     var _dscBkCard = _calcBkCard.descuentos||{};
     var _totalMostrar = _calcBkCard.total;
     var _totalConIVA = bk.tipoComprobante === "factura_a"
@@ -25474,13 +25595,17 @@ function renderBackup(){
       estadoBadge = '<span style="font-size:10px;background:'+_est.bg+';color:'+_est.col+';border-radius:5px;padding:2px 7px;font-weight:700;margin-left:6px">'+_est.txt+'</span>';
     }
     // Píldora de Hoja de Ruta vinculada
-    var _rkVinc = bk.rutaVinculadaId;
+    // Al cerrar la asignación activa, reparto conserva por separado la HR visitada.
+    var _rechazadoBk = bk.estado==="rechazado" || bk.aprobado===false;
+    var _rkVinc = (_rechazadoBk && bk.rechazoRutaId) || bk.rutaVinculadaId;
     var _rutaVinc = _rkVinc ? (rutasData||{})[_rkVinc] : null;
     var hrPill;
     if(_rkVinc){
-      var _hrTxt = (_rutaVinc&&(_rutaVinc.hrNum||_rutaVinc.nombre)) || ("Ruta "+String(_rkVinc).slice(-5));
-      hrPill = '<button onclick="event.stopPropagation();_irAHojaRuta(\''+_rkVinc+'\')" title="Ver hoja de ruta" '+
+      var _hrTxt = (_rutaVinc&&(_rutaVinc.hrNum||_rutaVinc.nombre)) || (_rechazadoBk?"Ver ruta de origen":"Ruta "+String(_rkVinc).slice(-5));
+      hrPill = '<button data-ruta="'+encodeURIComponent(String(_rkVinc))+'" onclick="event.stopPropagation();_irAHojaRuta(decodeURIComponent(this.dataset.ruta))" title="Ver hoja de ruta" '+
         'style="font-size:10px;background:#dcfce7;color:#15803d;border:1px solid #86efac;border-radius:5px;padding:2px 8px;font-weight:700;margin-left:6px;cursor:pointer;font-family:inherit">📋 '+escHtml(_hrTxt)+'</button>';
+    } else if(_rechazadoBk){
+      hrPill = '<span title="No hay una hoja de origen registrada">Sin ruta registrada</span>';
     } else {
       hrPill = '<button onclick="event.stopPropagation();_asignarPedidoARuta(\''+(bk._sbId||bk.id)+'\')" title="Asignar a una hoja de ruta" '+
         'style="font-size:10px;background:var(--s2);color:var(--muted);border:1px dashed var(--border);border-radius:5px;padding:2px 8px;font-weight:700;margin-left:6px;cursor:pointer;font-family:inherit">📋 Asignar a ruta</button>';
@@ -25818,7 +25943,9 @@ function renderBackup(){
       var aprobar=document.createElement("div");
       aprobar.style.cssText="display:flex;gap:6px;padding:6px 16px 10px;flex-wrap:wrap;";
       if(bk.aprobado===false){ var btnPrecio=document.createElement("button"); btnPrecio.className="bk-act-btn"; btnPrecio.style.cssText="flex:1 1 190px;background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700"; btnPrecio.innerHTML="🔄 Actualizar precios / refacturar"; btnPrecio.onclick=function(e){e.stopPropagation();_bkActualizarPrecios(bk);}; aprobar.appendChild(btnPrecio); }
-      if(bk.aprobado!==true){ var btnAprob=document.createElement("button"); btnAprob.className="bk-act-btn"; btnAprob.style.cssText="flex:1 1 150px;background:#e8f5ee;color:#0f8a4a;border-color:#a7f3d0;font-weight:700"; btnAprob.innerHTML=bk.aprobado===false?"↩ Reaprobar pedido":"✓ Aprobar"; btnAprob.onclick=function(e){e.stopPropagation();_cambiarAprobacion(bk,true);}; aprobar.appendChild(btnAprob); }
+      if(bk.aprobado===false&&bk.rechazoRutaId){
+        var histRuta=document.createElement("small");histRuta.textContent="Rechazo registrado en la hoja original. Para otra entrega, creá un pedido nuevo.";aprobar.appendChild(histRuta);
+      }else if(bk.aprobado!==true){ var btnAprob=document.createElement("button"); btnAprob.className="bk-act-btn"; btnAprob.style.cssText="flex:1 1 150px;background:#e8f5ee;color:#0f8a4a;border-color:#a7f3d0;font-weight:700"; btnAprob.innerHTML=bk.aprobado===false?"↩ Reaprobar pedido":"✓ Aprobar"; btnAprob.onclick=function(e){e.stopPropagation();_cambiarAprobacion(bk,true);}; aprobar.appendChild(btnAprob); }
       if(bk.aprobado!==false){ var btnRech=document.createElement("button"); btnRech.className="bk-act-btn"; btnRech.style.cssText="flex:1;background:#fff0f0;color:#b91c1c;border-color:#fca5a5;font-weight:700"; btnRech.innerHTML="✗ Rechazar"; btnRech.onclick=function(e){e.stopPropagation();_cambiarAprobacion(bk,false);}; aprobar.appendChild(btnRech); }
       var btnNotif=document.createElement("button");
       btnNotif.type="button";
@@ -25904,6 +26031,11 @@ function renderBackup(){
     _bkListaNueva.appendChild(card);
     } // end else (normal render)
   });
+  if(!_bkDesktop&&arr.length<cantidadTotal){
+    var mas=document.createElement("button");mas.type="button";mas.className="btn";
+    mas.textContent="Ver más pedidos ("+arr.length+" de "+cantidadTotal+")";
+    mas.onclick=function(){renderBackup.limite+=60;renderBackup();};_bkListaNueva.appendChild(mas);
+  }
   wrap.replaceChildren(_bkListaNueva);
   if(_bkPanel){
     if(_bkDetalleNuevo) _bkPanel.replaceChildren(_bkDetalleNuevo);
@@ -25926,6 +26058,7 @@ function _cancelarTipoComprobante(){
 }
 
 function _mostrarPopupTipoComprobante(bkItem, total){
+  _tcVolver();
   _bkItemPendiente = bkItem;
   var t = total || bkItem.total || 0;
   var tIVA = Math.round(t * 1.21 * 100) / 100;
@@ -26057,6 +26190,8 @@ async function _confirmarTipoYFecha(tipo, fechaEntrega, diaEntrega){
     }
     _pedidoCaptura={id:bk.id,firma:bk._firmaFormulario};
   }
+  var resultadoPedido, _formTipoPedido=bk._tPDF;
+  try{
   bk.tipoComprobante = tipo;
   if(fechaEntrega){ bk.fechaEntrega = fechaEntrega; bk.diaEntrega = diaEntrega; }
 
@@ -26104,13 +26239,10 @@ async function _confirmarTipoYFecha(tipo, fechaEntrega, diaEntrega){
   });
 
   // Cleanup antes de guardar (sin el doc raw)
-  var _formTipoPedido=bk._tPDF;
   delete bk._doc; delete bk._mPDF; delete bk._tPDF; delete bk._nom;
   delete bk._ordenes; delete bk._hayDescuentos;
   delete bk._subtotalLista; delete bk._ahorroItems; delete bk._montoDscGen;
 
-  var resultadoPedido;
-  try{
     resultadoPedido=await guardarBackup(bk);
   }catch(e){
     console.warn("[Pedido] confirmación rechazada:", e&&e.message);
@@ -29836,6 +29968,7 @@ function _refrescarRutasEntreDispositivos(forzar){
   });
 }
 function _vistaTrabajoEnUso(tab){
+  if(tab==="mapa-entregas"&&window.RepartoVista&&window.RepartoVista.enEdicion())return true;
   var modalAbierto=document.querySelector(".modal-bg.open,.cart-modal.open,.dev-ov[style*='display: flex'],.confirm-ov.show,#motivo-rechazo-overlay");
   var secActiva=document.getElementById(tab), foco=document.activeElement;
   var escribiendo=!!(secActiva&&foco&&secActiva.contains(foco)&&/^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName||""));
@@ -29887,6 +30020,7 @@ window.addEventListener("offline", actualizarEstadoConexion);
 // ══════════════════════════════════════════════════════
 var _mapaLeaflet = null;
 var _mapaMarkers = [];
+var _meMarkerPosicion = null, _meMarkerParada = {};
 var _mapaParadas = [];
 var _mapaParadasRuta = null, _meConstruccionRuta = 0;
 var _meDomiciliosCache = null;
@@ -30013,13 +30147,16 @@ function _initMapaBase() {
 }
 
 function _agregarMarcadorPropio() {
-  if (!_mapaLeaflet || !_mePosicion) return;
+  if (!_mapaLeaflet || !_mePosicion || typeof L==="undefined") return;
+  if(_meMarkerPosicion&&_mapaLeaflet.hasLayer(_meMarkerPosicion)){
+    _meMarkerPosicion.setLatLng([_mePosicion.lat,_mePosicion.lng]); return;
+  }
   var youIcon = L.divIcon({
     className:"",
     html:'<div style="width:16px;height:16px;background:#059669;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.4)"></div>',
     iconSize:[16,16],iconAnchor:[8,8]
   });
-  L.marker([_mePosicion.lat,_mePosicion.lng],{icon:youIcon,zIndexOffset:1000})
+  _meMarkerPosicion=L.marker([_mePosicion.lat,_mePosicion.lng],{icon:youIcon,zIndexOffset:1000})
     .addTo(_mapaLeaflet).bindPopup("📍 Tu posición actual");
 }
 
@@ -30213,7 +30350,8 @@ function seleccionarRutaMapa() {
   _mapaParadasRuta=null;
   _mapaParadas=[];
   if(_mapaLeaflet) _mapaMarkers.forEach(function(m){_mapaLeaflet.removeLayer(m);});
-  _mapaMarkers=[];
+  _mapaMarkers=[];_meMarkerParada={};
+  if(window.RepartoVista)window.RepartoVista.limpiarParada();
   document.getElementById("mapa-paradas").innerHTML='<div class="me-empty">📍 Elegí <b>Orden de lista</b> o <b>Ruta óptima</b> para ver las paradas.</div>';
 }
 
@@ -30313,6 +30451,7 @@ async function optimizarYMostrar(modo) {
   if (!cliEntries.length) { showNotif("Esta ruta no tiene clientes","err"); return; }
   var claveRuta=_rutaMapaKey, empresa=_sbEmpId, intento=++_meConstruccionRuta;
   _mapaParadasRuta=null;
+  if(window.RepartoVista)window.RepartoVista.limpiarParada();
   function vigente(){return intento===_meConstruccionRuta && claveRuta===_rutaMapaKey && empresa===_sbEmpId;}
 
   document.getElementById("mapa-paradas").innerHTML =
@@ -30393,23 +30532,26 @@ var COLORS = ["#e63946","#e09f3e","#2d6a4f","#1e56d0","#7b2d8b","#e85d04","#023e
 function initMapa(startLat, startLng, ordered) {
   // Clear existing markers and lines
   _mapaMarkers.forEach(function(m){_mapaLeaflet.removeLayer(m);});
-  _mapaMarkers=[];
+  _mapaMarkers=[];_meMarkerParada={};
 
   // Start marker (my position)
   var startIcon = L.divIcon({
     html:'<div style="background:#059669;width:18px;height:18px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.4)"></div>',
     iconSize:[18,18],iconAnchor:[9,9],className:""
   });
-  var startMarker = L.marker([startLat,startLng],{icon:startIcon,zIndexOffset:1000})
-    .addTo(_mapaLeaflet).bindPopup("📍 Tu posición actual");
-  _mapaMarkers.push(startMarker);
+  if(_mePosicion) _agregarMarcadorPropio();
+  else{
+    var startMarker = L.marker([startLat,startLng],{icon:startIcon,zIndexOffset:1000,opacity:0.55})
+      .addTo(_mapaLeaflet).bindPopup("Punto de referencia · sin posición GPS");
+    _mapaMarkers.push(startMarker);
+  }
 
   var linePoints = [[startLat,startLng]];
   var bounds = [[startLat,startLng]];
 
   ordered.forEach(function(p,i){
     if(!p.hasCoords) return;
-    var color = COLORS[i%COLORS.length];
+    var color = p.cli.rechazado ? "#a25216" : p.cli.entregado ? "#6b7280" : "#2563eb";
     var icon = L.divIcon({
       html:'<div style="background:'+color+';color:#fff;min-width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.4);padding:0 4px">'+(i+1)+'</div>',
       iconSize:[28,28],iconAnchor:[14,14],className:""
@@ -30418,9 +30560,10 @@ function initMapa(startLat, startLng, ordered) {
     var popup = "<b>"+(i+1)+". "+escHtml(p.cli.nom||"")+"</b><br>"+
       (p.dir ? escHtml(p.dir)+"<br>" : "Sin dirección<br>")+
       "Total: $"+fM(_meImporteNeto(p.cli))+"<br>"+
-      (p.cli.rechazado?"Rechazado":saldo>0 ? "<span style='color:#d97706'>⚠️ Saldo: $"+fM(saldo)+"</span>" : "<span style='color:#059669'>✅ Cobrado</span>");
+      (p.cli.rechazado?(_rechazoDefinitivo(p.cli)?"Rechazo confirmado":"Rechazo por revisar"):saldo>0 ? "<span style='color:#d97706'>⚠️ Saldo: $"+fM(saldo)+"</span>" : "<span style='color:#059669'>✅ Cobrado</span>");
     var marker = L.marker([p.lat,p.lng],{icon:icon}).addTo(_mapaLeaflet).bindPopup(popup);
     _mapaMarkers.push(marker);
+    _meMarkerParada[i]=marker;
     linePoints.push([p.lat,p.lng]);
     bounds.push([p.lat,p.lng]);
   });
@@ -30512,6 +30655,7 @@ function _meTel(t){ return (""+t).replace(/[^0-9+]/g,""); }
 
 function renderParadas(ordered) {
   _programarGuardarRutasOffline();
+  if(window.RepartoVista&&window.RepartoVista.render(ordered))return;
   var wrap = document.getElementById("mapa-paradas");
   if (!ordered.length) {
     wrap.innerHTML="<div style='padding:40px 20px;text-align:center;color:var(--muted)'>🗺️ Sin paradas para mostrar</div>";
@@ -30717,6 +30861,7 @@ async function _meGuardarCobro(i){
   Object.assign(p.cli,{efectivo:ef,transferencia:tr,modo:modo});
   renderParadas(_mapaParadas);
   showNotif(confirmado ? "💰 Cobro guardado y confirmado" : "💰 Cobro guardado — pendiente de sincronizar",confirmado?"ok":"warn");
+  return true;
 }
 function _meImporteNeto(cli){
   return cli?_hrNums(cli).tot:0;
@@ -30766,7 +30911,7 @@ async function _epConfirmar(){
   Object.assign(p.cli,{efectivo:ef,transferencia:tr,modo:modo,entregado:true,entregadoEn:ahora});
   cerrarModal("modal-entrega-pago");
   renderParadas(_mapaParadas);
-  if(_mapaMarkers[i+1]&&_mapaMarkers[i+1].setOpacity){ try{ _mapaMarkers[i+1].setOpacity(0.5); }catch(e){} }
+  if(_meMarkerParada[i]) _meMarkerParada[i].setOpacity(0.5);
   var saldo=_hrNums(p.cli).saldo;
   var mensaje=(ef+tr>0? "Entregado y cobrado $"+fM(ef+tr) : "Entregado")+(saldo>0.5?" · fiado $"+fM(saldo):"");
   showNotif(confirmado?mensaje:(mensaje+" — pendiente de sincronizar"),confirmado?"ok":"warn");
@@ -30788,7 +30933,7 @@ async function _meEntregar(i){
   if(confirmado===null) return;
   p.cli.entregado=true;p.cli.entregadoEn=ahora;
   renderParadas(_mapaParadas);
-  if(_mapaMarkers[i+1]&&_mapaMarkers[i+1].setIcon){ try{ _mapaMarkers[i+1].setOpacity(0.5); }catch(e){} }
+  if(_meMarkerParada[i]) _meMarkerParada[i].setOpacity(0.5);
   showNotif(confirmado ? "✅ Entrega confirmada" : "✅ Entrega guardada — pendiente de sincronizar",confirmado?"ok":"warn");
 }
 // ── COMPROBANTE DE ENTREGA (reparto) ──
@@ -30883,7 +31028,7 @@ function _meSeleccionarParada(i){
   renderParadas(_mapaParadas);
   if(p.hasCoords && _mapaLeaflet){
     _mapaLeaflet.setView([p.lat,p.lng],16);
-    if(_mapaMarkers[i+1]) _mapaMarkers[i+1].openPopup();
+    if(_meMarkerParada[i]) _meMarkerParada[i].openPopup();
   }
   setTimeout(function(){
     var ficha=document.querySelector(".me-next");
@@ -30894,7 +31039,7 @@ function _meSeleccionarParada(i){
 function focusParada(i, lat, lng) {
   if (!lat||!lng||!_mapaLeaflet) return;
   _mapaLeaflet.setView([lat,lng],16);
-  if(_mapaMarkers[i+1]) _mapaMarkers[i+1].openPopup();
+  if(_meMarkerParada[i]) _meMarkerParada[i].openPopup();
   document.querySelectorAll(".parada-card").forEach(function(c){c.classList.remove("activa");});
   var card=document.getElementById("parada-"+i);
   if(card){card.classList.add("activa");card.scrollIntoView({behavior:"smooth",block:"nearest"});}
@@ -32284,7 +32429,7 @@ function _confirmar(opts){
     btnCan.textContent = opts.cancelar || "Cancelar";
     btnOk.className = "confirm-btn-ok" + (opts.peligro ? " peligro" : "");
 
-    var finalizado=false;
+    var finalizado=false, focoAnterior=document.activeElement;
     function cerrar(val){
       if(finalizado) return;
       finalizado=true;
@@ -32300,14 +32445,20 @@ function _confirmar(opts){
       }else{
         _confirmarHideTimer = setTimeout(function(){
           // Solo ocultar si durante la animación no se abrió otra confirmación.
-          if(!_confirmarResolver) ov.style.display = "none";
+          if(!_confirmarResolver){
+            ov.style.display = "none";
+            if(ov.contains(document.activeElement)&&focoAnterior&&focoAnterior.isConnected) focoAnterior.focus({preventScroll:true});
+          }
           _confirmarHideTimer = null;
         }, 180);
       }
     }
     function onKey(e){
+      if(e.key==="Tab"){
+        e.preventDefault(); (document.activeElement===btnCan?btnOk:btnCan).focus(); return;
+      }
       if(e.key === "Escape" && !opts.persistente) cerrar(false);
-      else if(e.key === "Enter" && !e.repeat && (!opts.persistente || e.target===btnOk)) cerrar(true);
+      else if(e.key === "Enter" && !e.repeat && e.target!==btnCan && (!opts.persistente || e.target===btnOk)) cerrar(true);
     }
     _confirmarResolver = cerrar;
 
@@ -33300,10 +33451,14 @@ function _asegurarOfertasEnStock(){
 }
 
 function _sincronizarDbStock() {
+  var grilla=_productosParaGrilla(_prodData);
+  dbStock=grilla.productos;window._catIndex=grilla.categorias;
+}
+function _productosParaGrilla(datos) {
   var _catIndex = {};
-  dbStock = [];
+  var productos = [];
   var listas = getListasOrdenadas();
-  Object.values(_prodData).filter(function(p) { return p && p.nombre; }).forEach(function(p) {
+  Object.values(datos).filter(function(p) { return p && p.nombre; }).forEach(function(p) {
     var cat = (p.categoria || "Sin categoría").replace(/^"+|"+$/g, "").trim() || "Sin categoría";
     var id = p.codigo ? String(p.codigo) : String(p.id||p._sbId||"");
     if(!id)return;
@@ -33318,11 +33473,11 @@ function _sincronizarDbStock() {
         : lid==="cli" ? pCli : lid==="pat" ? pPat : 0;
     });
     var prod = { id:id, codigo:p.codigo||"", codigoBarras:p.codigoBarras||"", ubicacionPasillo:p.ubicacionPasillo||"", ubicacionEstante:p.ubicacionEstante||"", ubicacionOrden:p.ubicacionOrden, n:p.nombre, detalles:p.detalles||"", pCli:pCli, pPat:pPat, precioBase:(p.precioBase!=null?+p.precioBase:0), precios:preciosPorLista, cat:cat, familia:p.familia||null, temporada:p.temporada||"", esNovedad:p.esNovedad===true, foto:p.foto||"", fotos:Array.isArray(p.fotos)?p.fotos:[], unidadesBulto:p.unidadesBulto||1, unidadBulto:p.unidadBulto||"bulto", unidadVenta:p.unidadVenta||"ambos", precioCaja:p.precioCaja||null, minCompra:p.minCompra||1, cantDefault:p.cantDefault||1, vendePor:p.vendePor||"unidad", pesoDisplay:p.pesoDisplay||"kg", esPortada:p.esPortada||false, precioPromo:p.precioPromo||null, cantPromo:p.cantPromo||null, tramos:(Array.isArray(p.tramos)?p.tramos:null), ofertaNombre:p.ofertaNombre||"", ofertaDesde:p.ofertaDesde||null, ofertaDias:(Array.isArray(p.ofertaDias)?p.ofertaDias:null), ofertaHoraDesde:p.ofertaHoraDesde||"", ofertaHoraHasta:p.ofertaHoraHasta||"", ofertaListas:(Array.isArray(p.ofertaListas)?p.ofertaListas:null), ofertaTope:p.ofertaTope||0, ofertaUsadas:p.ofertaUsadas||0, ofertaPrecio:p.ofertaPrecio||null, ofertaActiva:p.ofertaActiva||false, ofertaHasta:p.ofertaHasta||null, ofertaTipo:p.ofertaTipo||"fijo", ofertaPct:p.ofertaPct||null, ofertaPrecios:p.ofertaPrecios||null, activo:p.activo!==false };
-    dbStock.push(prod);
+    productos.push(prod);
     if (!_catIndex[cat]) _catIndex[cat] = [];
     _catIndex[cat].push(prod);
   });
-  window._catIndex = _catIndex;
+  return {productos:productos,categorias:_catIndex};
 }
 
 function _prodImgFail(img) {
@@ -36606,6 +36761,14 @@ async function _bkAplicarAprobacion(bk, aprobado, lote){
   if(!sbId||!_sbEmpId){ showNotif("El pedido no tiene vínculo válido con Supabase","err"); return; }
   if(!navigator.onLine){ showNotif("Necesitás conexión para aprobar o rechazar con control seguro de stock","err"); return; }
 
+  if(aprobado===false || eraRechazado){
+    try{
+      if(!window.RepartoRevision||!window.RepartoRevision.decisionBackup)throw Error("Actualizá el panel para verificar la hoja de ruta.");
+      var decisionRuta=await window.RepartoRevision.decisionBackup(bk,aprobado===true);
+      if(decisionRuta!==null)return decisionRuta;
+    }catch(e){showNotif(e.message||"No se pudo verificar la hoja de ruta.","err");return false;}
+  }
+
   if(aprobado===true && eraRechazado){
     var okRe=await _confirmar({icono:"↩️",titulo:"Reaprobar pedido",mensaje:"Se volverá a verificar y descontar el stock actual. Si no alcanza, el pedido seguirá rechazado. La venta y la comisión se activarán una sola vez.",ok:"Reaprobar",cancelar:"Cancelar"});
     if(!okRe) return;
@@ -36640,10 +36803,10 @@ async function _bkAplicarAprobacion(bk, aprobado, lote){
       await sbPatch("backup_pedidos","id=eq."+sbId+"&empresa_id=eq."+_sbEmpId,{
         aprobado:false, estado:"rechazado", stock_devuelto:true,
         rechazado_en:ahoraR, motivo_rechazo:bk.motivoRechazo||"Rechazado desde Backup de pedidos",
-        ruta_vinculada_id:null, historial:_histRech
+        historial:_histRech
       });
       bk.aprobado=false; bk.stockDevuelto=true; bk._stkDevuelto=true;
-      bk.estado="rechazado"; bk.rechazadoEn=ahoraR; bk.rutaVinculadaId=null; bk.historial=_histRech;
+      bk.estado="rechazado"; bk.rechazadoEn=ahoraR; bk.historial=_histRech;
     }
   }catch(e){
     console.warn("[Aprobación segura]",e);
@@ -40677,7 +40840,7 @@ async function _meEntregarSinPago(i){
   if(confirmado===null) return;
   p.cli.entregado=true;p.cli.entregadoEn=ahora;
   renderParadas(_mapaParadas);
-  if(_mapaMarkers[i+1]&&_mapaMarkers[i+1].setOpacity){ try{ _mapaMarkers[i+1].setOpacity(0.5); }catch(e){} }
+  if(_meMarkerParada[i]) _meMarkerParada[i].setOpacity(0.5);
   showNotif(confirmado?"📦 Entregado sin pago (fiado)":"📦 Entrega fiada guardada — pendiente de sincronizar",confirmado?"ok":"warn");
 }
 
@@ -40845,7 +41008,7 @@ function _cerrarAvisoRechazoPorReprogramacion(rkOrigen,ck,ahora){
 function _abrirReprogramacionPedido(rkOrigen,ck,cli,onDone){
   if(!cli) return;
   if(cli.rechazoConfirmado===true){
-    showNotif("Este rechazo ya fue confirmado y el stock ya volvió. Reactivalo desde Backup > Rechazados para descontarlo correctamente.","warn");
+    showNotif("El rechazo queda en esta hoja. Para hacer otra entrega, creá un pedido nuevo.","warn");
     return;
   }
   var destinos=Object.keys(rutasData).filter(function(k){ return k!==rkOrigen; });
@@ -41026,7 +41189,7 @@ async function _confirmarRechazo(rutaId, cliKey, opts){
   // nunca puede ejecutar la devolución de stock del rechazo definitivo.
   if(_esMotivoReprogramacion(cli.motivoRechazo)){
     if(cli.rechazoConfirmado===true){
-      showNotif("Caso histórico: este pedido fue confirmado como rechazo y el stock ya se devolvió. Reactivalo desde Backup > Rechazados.","warn");
+      showNotif("El rechazo ya forma parte de este recorrido. Para otra entrega, creá un pedido nuevo.","warn");
     }else{
       showNotif("Esto es una reprogramación: elegí la nueva hoja. El stock no se va a modificar.","info");
       _abrirReprogramacionPedido(rutaId,cliKey,cli,function(dst){ rutaAbierta=dst; if(typeof renderRutas==="function") renderRutas(); });
@@ -44383,7 +44546,9 @@ async function _rvtGuardarVisita(){
 <script src="sync-avisos-v1.js?v=20261201-1"></script>
 <script src="iclap-catalogo-v1.js?v=20261119-2"></script>
 <script src="pedidos-proveedor-v2.js?v=20261119-3"></script>
-<script src="reparto-revision-v1.js?v=20261201-1"></script>
+<script src="reparto-revision-v1.js?v=20261207-2"></script>
+<link rel="stylesheet" href="reparto-vista-v2.css?v=20261207-1">
+<script src="reparto-vista-v2.js?v=20261207-1"></script>
 <script src="ruta-historial-v1.js?v=20261120-1"></script>
 <script src="ruta-consolidado-v1.js?v=20261125-1"></script>
 <script src="recaudacion-ruta-v1.js?v=20261125-1"></script>

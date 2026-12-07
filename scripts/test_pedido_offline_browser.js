@@ -156,6 +156,20 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     assert.equal(await page.evaluate(()=>_bkQueueGet().length),0);
     assert.equal(await page.locator('#obs-ped').inputValue(),'Corregir si no hay stock');
     assert.equal(await page.evaluate(()=>stock),5);
+    // Fallo antes del primer POST (al preparar un renglón): el lock no queda tomado.
+    await page.evaluate(()=>{modo='ok';window.buscarProducto=dbStock.find;dbStock.find=()=>{throw Error('ficha no cargada');};});
+    await confirmar();
+    assert.equal(await page.evaluate(()=>_pedidoCaptura),null);
+    assert.equal(await page.locator('#obs-ped').inputValue(),'Corregir si no hay stock');
+    await page.evaluate(()=>{dbStock.find=buscarProducto;window.enviarOriginal=sbFetch;
+      sbFetch=async(...args)=>{await new Promise(resolve=>window.soltarEnvio=resolve);return enviarOriginal(...args);};});
+    await confirmar();
+    assert.equal(await page.evaluate(()=>_bkQueueGet().length),1);
+    await armar('D',1,'No borrar al llegar la confirmación tardía');
+    await page.evaluate(()=>{soltarEnvio();});
+    await page.waitForFunction(()=>_bkQueueGet().length===0);
+    assert.equal(await page.locator('#obs-ped').inputValue(),'No borrar al llegar la confirmación tardía');
+    assert.equal(await page.evaluate(()=>stock),6);
     assert.deepEqual(errors,[]);
     console.log('Modo avión: pedido y borrador durables, IVA y entrega, reconexión sin borrar el nuevo carrito, respuesta perdida sin duplicar stock, sin espacio y stock insuficiente OK.');
   }finally{await browser.close();}

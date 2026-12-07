@@ -17,19 +17,23 @@ function html(role,row){return '<!doctype html><meta charset="utf-8"><meta name=
 var currentUser={id:'qa_${role}',role:'${role}'},_sbEmpId='EMP-QA',empresaKey='QA',_devTarget=null,_devBusy={},_rutaMapaKey='R',notifications=[],calls=0;
 var rutasData={R:{nombre:'Ruta QA',clientes:{C:${JSON.stringify(row)}}}},_mapaParadas=[{cliKey:'C',cli:rutasData.R.clientes.C}],_offlineQueue=[];
 function showNotif(t){notifications.push(t)}function fM(n){return (+n).toFixed(2)}function escHtml(s){return String(s)}function getBackups(){return []}
-async function _confirmar(){return true}function _guardarRutasOffline(){}function renderParadas(){}function renderRutas(){}function _ncDashRender(){}function _stkRefrescar(){return Promise.resolve()}
+var _confirmarResolver=null,_confirmarHideTimer=null,_confirmarQueue=[];
+${fn('_confirmar')}
+var confirmarReal=_confirmar;_confirmar=async()=>true;
+function _guardarRutasOffline(){}function renderParadas(){}function renderRutas(){}function _ncDashRender(){}function _stkRefrescar(){return Promise.resolve()}
 function _hrEsc(s){return String(s)}function _hrQ(s){return String(s)}function _calcularPedidoUnico(){return {ahorroItems:0,montoDscGen:0}}
 function abrirModal(id){document.getElementById(id).classList.add('open')}function cerrarModal(id){document.getElementById(id).classList.remove('open')}
 function _meMotivoRechazo(){return Promise.resolve('Cliente ausente')}function _esMotivoReprogramacion(m){return /otro día|reprogram/i.test(m)}function _meReprogramar(){throw Error('No era reprogramación')}
 async function sbFetch(method,path,data){calls++;var r=await fetch('/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:currentUser.role,...data})});var j=await r.json();if(!r.ok)throw Error(j.error);return j}
-async function _sbGetRaw(){return (await fetch('/backup')).json()}
+async function _sbGetRaw(tabla){return (await fetch(tabla==='ruta_clientes'?'/parada':'/backup')).json()}
 async function _cargarRutasServidorSeguras(){return (await fetch('/rutas')).json()}function _filtrarRutasParaUsuario(x){return x}
 function _enqueue(method,path,data){_offlineQueue.push({method,path,data});return Promise.resolve('QA-OP')}
 `+funcs+tp+js+`_tpRefrescar();</script>`;}
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});
 try{for(const width of [390,1280]){let row={id:'C',ruta_id:'R',pedido_id:'QA-PED',empresa_id:'EMP-QA',nom:'Cliente QA',importe:1000,items:[{id:'P',n:'Producto QA',c:10,p:100}],devoluciones:[],rechazado:false,rechazo_confirmado:false,entregado:false,audit_log:[]},stock=100;let backupDevuelto=false;const writes=[],errors=[];
  const setup=async role=>{const c=await browser.newContext({viewport:{width,height:900}});c.setDefaultTimeout(5000);await c.route('**/*',async route=>{const req=route.request(),u=new URL(req.url());if(u.origin!==origin)return route.abort();
-  if(u.pathname==='/rutas')return route.fulfill({json:{R:{clientes:{C:{...clone(row),rechazoConfirmado:row.rechazo_confirmado,motivoRechazo:row.motivo_rechazo||'',rechazadoEn:row.rechazado_en||''}}}}});
+  if(u.pathname==='/parada')return route.fulfill({json:[clone(row)]});
+  if(u.pathname==='/rutas')return route.fulfill({json:{R:{clientes:{C:{...clone(row),pedidoId:row.pedido_id,rechazoConfirmado:row.rechazo_confirmado,motivoRechazo:row.motivo_rechazo||'',rechazadoEn:row.rechazado_en||''}}}}});
   if(u.pathname==='/backup')return route.fulfill({json:[{id:'QA-PED',estado:backupDevuelto?'rechazado':'en_reparto',stock_devuelto:backupDevuelto}]});
   if(u.pathname==='/rpc'){const d=req.postDataJSON();writes.push(d.p_accion);await new Promise(r=>setTimeout(r,40));let error='';
    if(['aplicar_nota','rechazar_nota','confirmar_rechazo','desestimar_rechazo'].includes(d.p_accion)&&d.role!=='admin')error='REVISION_SOLO_ADMIN';
@@ -47,7 +51,24 @@ try{for(const width of [390,1280]){let row={id:'C',ruta_id:'R',pedido_id:'QA-PED
  assert.equal(await rep.p.locator('#dev-list button[onclick^="_ncAplicar"]').count(),0);
  await adm.p.evaluate(()=>RepartoRevision.actualizar());assert.ok((await adm.p.locator('#tp-inicio-card').innerText()).includes('devolución(es) por revisar'));
  await adm.p.locator('#tp-inicio-card button').filter({hasText:'devolución(es) por revisar'}).click();await adm.p.evaluate(()=>_tpVerDev('R','C'));
- await adm.p.evaluate(()=>Promise.all([_ncAplicar(0),_ncAplicar(0)]));assert.equal(stock,102);assert.equal(writes.filter(x=>x==='aplicar_nota').length,1);assert.equal(await adm.p.evaluate(()=>_tpData.devols.length),0);
+ await adm.p.evaluate(()=>{_confirmar=confirmarReal});
+ async function pulsarDecision(accion,confirmar){
+   const n=writes.length;
+   await adm.p.locator('#dev-list button[onclick^="_nc'+accion+'"]').first().click();
+   const btn=adm.p.locator(confirmar?'#confirm-ok':'#confirm-cancel');
+   assert.equal(await btn.evaluate(el=>{const r=el.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el}),true,'El botón debe estar sobre Devoluciones');
+   assert.equal(writes.length,n,'Solo abrir la confirmación no debe escribir');
+   await btn.click();await adm.p.locator('#confirm-overlay').waitFor({state:'hidden'});
+   assert.ok(await adm.p.locator('#dev-modal').isVisible());
+ }
+ await pulsarDecision('Aplicar',false);assert.equal(stock,100);assert.equal(writes.filter(x=>x==='aplicar_nota').length,0);
+ await pulsarDecision('Aplicar',true);assert.equal(stock,102);assert.equal(writes.filter(x=>x==='aplicar_nota').length,1);
+ // Segunda devolución: rechazarla desde el mismo modal no devuelve mercadería.
+ row.devoluciones.push({...row.devoluciones[0],id:'NOTA-QA-2',estado:'notificada',stkDev:false});
+ await adm.p.evaluate(async()=>{await RepartoRevision.actualizar();_devAdminVer('R','C')});
+ await pulsarDecision('Rechazar',true);assert.equal(stock,102);assert.equal(row.devoluciones[1].estado,'rechazada');
+ assert.equal(await adm.p.evaluate(()=>_tpData.devols.length),0);
+ await adm.p.evaluate(()=>{_confirmar=async()=>true});
  const badge=await adm.p.evaluate(()=>_hrBadges('R','C',rutasData.R.clientes.C,{saldo:800},'pend'));assert.ok(badge.includes('devolución(es) aprobada(s)'));
  await adm.p.evaluate(()=>_devCerrar());
  await rep.p.evaluate(()=>_devCerrar());await rep.p.evaluate(()=>_meRechazar(0));assert.equal(stock,102);await adm.p.evaluate(()=>RepartoRevision.actualizar());assert.equal(await adm.p.evaluate(()=>_tpData.rechazos.length),1);
@@ -60,9 +81,12 @@ try{for(const width of [390,1280]){let row={id:'C',ruta_id:'R',pedido_id:'QA-PED
  // de intentar confirmar. Offline solo guarda el aviso, jamás toca el stock.
  Object.assign(row,{rechazado:false,rechazo_confirmado:false,devoluciones:[],motivo_rechazo:''});
  const hr=await setup('admin');let antes=writes.length;
- assert.equal(await hr.p.evaluate(()=>_hrRechazarPedido('R','C')),true);
+ assert.equal(await hr.p.evaluate(()=>RepartoRevision.decisionBackup({id:'QA-PED'},false)),true);
  assert.deepEqual(writes.slice(antes),['notificar_rechazo','confirmar_rechazo']);
  assert.equal(row.rechazo_confirmado,true);
+ assert.equal(row.ruta_id,'R');assert.equal(row.pedido_id,'QA-PED');
+ assert.equal(await hr.p.evaluate(()=>RepartoRevision.decisionBackup({id:'QA-PED'},false)),false);
+ assert.deepEqual(writes.slice(antes),['notificar_rechazo','confirmar_rechazo'],'No duplicar un rechazo del recorrido');
  await hr.c.close();
  Object.assign(row,{rechazado:false,rechazo_confirmado:false,motivo_rechazo:''});
  const offline=await setup('admin');antes=writes.length;

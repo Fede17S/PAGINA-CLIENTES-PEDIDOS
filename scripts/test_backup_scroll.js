@@ -24,10 +24,12 @@ const functions = [
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' });
   try {
     for (const width of [1440, 390]) {
-      const page = await browser.newPage({ viewport: { width, height: 830 } });
+      const page = await browser.newPage({ viewport: { width, height: 830 },hasTouch:width===390,isMobile:width===390 });
       await page.route('**/*', route => route.abort());
       await page.setContent(`<meta name="viewport" content="width=device-width,initial-scale=1">${css}<div class="main">${html}</div>`, { waitUntil: 'domcontentloaded' });
       await page.addScriptTag({ content: functions });
+      await page.addScriptTag({content:between('function _bkPropio(bk)', 'function getBackups()')});
+      await page.addScriptTag({content:panel.match(/^function escHtml\(s\).*$/m)[0]});
       await page.evaluate(() => {
         Object.assign(window, {
           _sbEmpId: 'fixture', empresaKey: 'fixture', currentUser: { role: 'admin', id: 'admin' },
@@ -46,6 +48,26 @@ const functions = [
         document.getElementById('backup').classList.add('active');
         renderBackup();
       });
+      if(width===390){
+        await page.evaluate(()=>{document.body.insertAdjacentHTML('beforeend','<div id="nav-fab-back" class="open"></div><div id="nav-fab-panel" class="open"><button onclick="_bnGo(\'backup\')">Backup de Pedidos</button></div>');
+          window._navFabOpen=true;window.verTab=()=>{window.cerradoAlEntrar=!document.getElementById('nav-fab-panel').classList.contains('open');};window._bnSyncActive=()=>{};});
+        await page.addScriptTag({content:between('function _closeNavFab()', '// Navegar desde el panel')+between('function _bnGo(id)','// Marcar la sección')});
+        await page.getByRole('button',{name:'Backup de Pedidos',exact:true}).tap();
+        assert.equal(await page.evaluate(()=>window.cerradoAlEntrar),true);
+        assert.equal(await page.locator('.bk-card').count(),60);
+        await page.getByRole('button',{name:/Ver más pedidos/}).tap();
+        assert.equal(await page.locator('.bk-card').count(),70);
+        await page.evaluate(()=>{
+          window.currentUser={id:'V',role:'vendedor'};window._tengoRol=r=>['armador','vendedor'].includes(r);
+          pedidos[0].usuario='V';pedidos[1].usuario='OTRO';renderBackup();
+        });
+        assert.equal(await page.locator('.bk-card').count(),1);
+        await page.locator('#bk-alcance').selectOption('equipo');assert.equal(await page.locator('.bk-card').count(),60);
+        await page.evaluate(()=>{window._tengoRol=r=>r==='vendedor';renderBackup();});
+        assert.equal(await page.locator('.bk-card').count(),1);
+        assert.equal(await page.locator('#bk-alcance-wrap').isVisible(),false);
+        await page.evaluate(()=>{window.currentUser={role:'admin',id:'admin'};window._tengoRol=()=>false;renderBackup();});
+      }
       const result = await page.evaluate(async () => {
         const sec = document.getElementById('backup');
         const card = i => document.getElementById(`bk-card-pedido-${i}`);
@@ -96,6 +118,25 @@ const functions = [
       assert.match(result.textoBoton, /Aprobar seleccionados \(2\)/);
       assert.match(result.resultado, /^2 aprobados/);
       assert(Math.abs(result.vecinoLote) < 2, `${width}: la aprobación en lote movió la posición`);
+      // Dos compras del mismo cliente en semanas distintas conservan sus HR al
+      // perder la asignación activa. La tercera nunca salió a reparto.
+      await page.addScriptTag({content:between('async function _irAHojaRuta(', '// Abre el flujo de mover')+
+        between('function _verSoloRuta(', '// Volver a ver todas')});
+      await page.evaluate(()=>{
+        _bkSelectMode=false;_bkTab="todos";backupAbierto=null;
+        document.body.insertAdjacentHTML('beforeend','<div id="hoja"></div>');
+        window.verTab=id=>{window._tabActual=id;document.getElementById(id).classList.add('active')};
+        window.renderRutas=()=>{window.ultimaRutaVisible=_soloVerRuta};
+        window.rutasData={R1:{hrNum:'HR-QA-1'},R2:{hrNum:'HR-QA-2'}};
+        pedidos=pedidos.slice(0,3).map((p,i)=>({...p,id:'pedido-'+i,clienteNom:'Mismo comercio',aprobado:false,estado:'rechazado',rutaVinculadaId:null,rechazoRutaId:['R1','R2',null][i]}));
+        renderBackup();
+      });
+      for(const [i,ruta] of [[0,'R1'],[1,'R2']]){
+        await page.locator('#bk-card-pedido-'+i+' button[data-ruta]').click();
+        assert.equal(await page.evaluate(()=>ultimaRutaVisible),ruta);
+      }
+      assert.equal(await page.locator('#bk-card-pedido-2').getByText('Sin ruta registrada').count(),1);
+      assert.equal(await page.getByRole('button',{name:/Asignar a ruta/}).count(),0);
       console.log(`Backup: aprobación individual y en lote, filtros y actualización sin saltos (${width}px) OK`);
       await page.close();
     }

@@ -53,6 +53,7 @@ class PDF {
   text(t){this.textos.push(t);}
 }
 for(const name of ['setFont','setFontSize','setTextColor','autoTable','setFillColor','roundedRect','setDrawColor','line','addPage'])PDF.prototype[name]=()=>{};
+PDF.prototype.autoTable=function(opts){this.filas=opts.body;};
 let doc;
 const ctx={window:{RecaudacionRuta:rec,jspdf:{jsPDF:PDF}},_rutaMapaKey:'r1',rutasData:{r1:ruta},currentUser:{},
   _getEmpDatos:()=>({nombre:'Distribuidora de prueba'}),_pdfTxt:String,fM:n=>String(n),_compartirPDF:d=>{doc=d;},showNotif:()=>{},empresaData:{}};
@@ -77,6 +78,8 @@ const cierre=ctx._calcCierreCaja(ruta);
 assert.equal(cierre.cobrado,172);assert.equal(cierre.transferencia,40);assert.equal(cierre.efectivo,125);assert.equal(cierre.aRevisar,35);
 assert.equal(cierre.debe,133);assert.equal(cierre.otros,7);
 ctx._meCierreReparto();
+assert.equal(doc.filas.filter(f=>f[0]==='Rechazo definitivo de prueba' && f[3].includes('Rechaz')).length,1,'El rechazo se lista una sola vez en el informe original');
+assert.equal(doc.filas.filter(f=>f[0]==='Rechazo pendiente de prueba' && f[3]==='Rechazo a revisar').length,1);
 const alLado=label=>doc.textos[doc.textos.indexOf(label)+1];
 assert.equal(alLado('Cobrado en efectivo'),'$125');
 assert.equal(alLado('Cobrado por transferencia'),'$40');

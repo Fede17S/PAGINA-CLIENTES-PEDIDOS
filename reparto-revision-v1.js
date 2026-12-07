@@ -127,6 +127,34 @@
     // No se intenta aprobar hasta tener el aviso confirmado por la base.
     return confirmado&&empresa===w._sbEmpId?resolverRechazo(rk,ck,true):false;
   }
+  // null = el pedido nunca estuvo en ruta y sigue el flujo comercial normal.
+  // Buscar por IDs, no por cliente, importe ni fecha: puede haber dos compras iguales.
+  async function decisionBackup(bk,reaprobar){
+    var emp=w._sbEmpId,usuario=w.currentUser,id=bk._sbId||bk._fbKey||bk.id;
+    var filas=await w._sbGetRaw('ruta_clientes','select=id,ruta_id,pedido_id,rechazado,rechazo_confirmado&empresa_id=eq.'+encodeURIComponent(emp)+'&pedido_id=eq.'+encodeURIComponent(id)+'&limit=2');
+    if(emp!==w._sbEmpId||usuario!==w.currentUser)throw Error('Cambió la sesión. Volvé a abrir el pedido.');
+    if(!Array.isArray(filas)||filas.length>1)throw Error('No se pudo identificar una única parada para este pedido. Revisá la hoja de ruta.');
+    var fila=filas[0];
+    if(reaprobar){
+      if((fila&&(fila.rechazado||fila.rechazo_confirmado))||bk.rechazoRutaId)
+        throw Error('Este rechazo forma parte del recorrido original. Para una nueva entrega, creá otro pedido.');
+      return null;
+    }
+    if(!fila){
+      if(bk.rutaVinculadaId||bk.rechazoRutaId)throw Error('El pedido indica una hoja, pero no se pudo verificar la parada. Abrí la hoja original; no se modificó el pedido.');
+      return null;
+    }
+    var rk=fila.ruta_id,ck=fila.id;
+    if(!rk||!ck||String(fila.pedido_id)!==String(id))throw Error('No se pudo verificar la parada del pedido.');
+    if(!admin())throw Error('Solo un administrador puede confirmar el rechazo de un pedido en reparto.');
+    if(fila.rechazo_confirmado){w.showNotif('El rechazo ya está confirmado en la hoja original.','info');return false;}
+    var rutas=await w._cargarRutasServidorSeguras();
+    if(emp!==w._sbEmpId||usuario!==w.currentUser)throw Error('Cambió la sesión. Volvé a abrir el pedido.');
+    var visibles=w._filtrarRutasParaUsuario(rutas),c=visibles[rk]&&visibles[rk].clientes[ck];
+    if(!c||String(c.pedidoId)!==String(id))throw Error('La parada cambió. Actualizá la hoja antes de rechazar.');
+    w.rutasData=visibles;
+    return c.rechazado?resolverRechazo(rk,ck,true):rechazarDesdeHoja(rk,ck);
+  }
   async function notificarRechazo(i){
     var p=(w._mapaParadas||[])[i];if(!p)return;
     var rk=w._rutaMapaKey,ck=p.cliKey,k=rk+'|'+ck,empresa=w._sbEmpId;if(ocupadas[k])return;ocupadas[k]=true;
@@ -167,6 +195,6 @@
       await solicitar(t.rk,t.ck,'retirar_nota',{nota:{id:n.id,ts:n.ts,codigo:n.codigo,producto:n.producto,cantidad:n.cantidad,motivo:n.motivo},esperado:'notificada'});w._devRenderList();
     }catch(e){w.showNotif(error(e),'err');}
   };
-  w.RepartoRevision={solicitar:solicitar,replayNota:replayNota,resolverNota:resolverNota,resolverRechazo:resolverRechazo,rechazarDesdeHoja:rechazarDesdeHoja,notificarRechazo:notificarRechazo,actualizar:actualizar,refrescar:refrescar,error:error};
+  w.RepartoRevision={solicitar:solicitar,replayNota:replayNota,resolverNota:resolverNota,resolverRechazo:resolverRechazo,rechazarDesdeHoja:rechazarDesdeHoja,decisionBackup:decisionBackup,notificarRechazo:notificarRechazo,actualizar:actualizar,refrescar:refrescar,error:error};
   setInterval(actualizar,15000);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')actualizar();});w.addEventListener('online',actualizar);
 })(window);

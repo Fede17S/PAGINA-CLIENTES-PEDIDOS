@@ -1,6 +1,6 @@
-// DISTRIBIX Service Worker v1.96 — sincronización y revisión de rutas
-const CACHE_NAME = 'distribix-v1.96';
-const CACHE_STATIC = 'distribix-static-v1.96';
+// DISTRIBIX Service Worker v1.99 — vista de Reparto
+const CACHE_NAME = 'distribix-v1.99';
+const CACHE_STATIC = 'distribix-static-v1.99';
 
 // Se conservan los nombres usados en GitHub. PANEL-index_15.html permite probar
 // directamente el archivo de desarrollo; si no existe en producción no bloquea
@@ -29,7 +29,9 @@ const APP_SHELL = PANEL_CANDIDATES.concat([
   './panel-viewport-v1.js',
   './whatsapp-telefono-v1.js',
   './reparto-revision-v1.js',
-  './reparto-revision-v1.js?v=20261201-1',
+  './reparto-revision-v1.js?v=20261207-2',
+  './reparto-vista-v2.css?v=20261207-1',
+  './reparto-vista-v2.js?v=20261207-1',
   './ruta-historial-v1.js?v=20261120-1',
   './ruta-consolidado-v1.js?v=20261125-1',
   './recaudacion-ruta-v1.js?v=20261125-1',
