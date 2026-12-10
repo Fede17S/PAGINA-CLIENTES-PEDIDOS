@@ -6,6 +6,12 @@ const panel=['PANEL-index_15.html','index.html'].map(p=>path.join(__dirname,'..'
 const html=fs.readFileSync(panel,'utf8');
 function parte(a,b){const i=html.indexOf(a),j=html.indexOf(b,i+a.length);assert(i>=0&&j>i,a);return html.slice(i,j);}
 const codigo=[
+  parte('function _promoTramosNuevoPedido(', 'function _famMinValidarPedido('),
+  parte('function _tramosDe(', 'function _mprodToggleOferta('),
+  parte('function _precioDe(', 'function _pgQtyDe('),
+  parte('function _cartRecalcSub(', 'function _cartToggleDsc('),
+  parte('function _itemsActivosPedido(', '// Obtiene las unidades reales'),
+  parte('function _cajaPrecioUnit(', '// Modo caja/unidad del método'),
   parte('async function _confirmarPedido(){','// Modal que muestra total'),
   parte('var _pedidoBorradorScope=', 'async function generarPDF(m){'),
   parte('async function _sbInsertBackup(data){','async function _sbGetCC('),
@@ -24,14 +30,12 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
   <div id="tc-paso-fecha" style="display:none"><div id="tc-fechas-opciones"></div></div></div>
   <script>
     var _sbEmpId='empresa-fixture',currentUser={id:'VEN-A',name:'Vendedor A'},empresaData={diasEntrega:['lunes','martes','miercoles','jueves','viernes','sabado']};
-    var ordenes={ped:[]},dscGen={ped:null},tipoLista={ped:'Clientes'},dbStock=[{id:'p',precioBase:25}],rutaAbierta='unaRuta',rutasData={unaRuta:{clientes:{c:{nom:'Cliente A'}}}};
+    var ordenes={ped:[]},dscGen={ped:null},tipoLista={ped:'Clientes'},dbStock=[{id:'p',precioBase:25,pCli:150,unidadesBulto:2,tramos:[{desde:2,precio:100}]}],rutaAbierta='unaRuta',rutasData={unaRuta:{clientes:{c:{nom:'Cliente A'}}}};
     var notices=[],opened=0,pdf=0,ruta=0,stock=0,ofertas=0,modo='ok',_tabActual='pedido',_confirmandoPedidoStock=false;
     var stockData={p:4},storeFail=false;
     const set=Storage.prototype.setItem;
     Storage.prototype.setItem=function(k,v){if(storeFail&&k.includes('pedidos_local_v1')&&!k.endsWith(':borrador'))throw Error('cuota local');set.call(this,k,v);};
     var pedidos={},rpcCalls=[],consultas=[],mostrarok=0;
-    function _desgloseDescuentosItems(){return {ahorroPromos:0};}
-    function _cartRevalidarPromos(){}
     function _famMinValidarPedido(){return {ok:true};}
     function _pedConfirmarDescuentosFuertes(){return Promise.resolve(true);}
     function _abrirCartModal(){}
@@ -77,6 +81,7 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     function cargar(cliente,c,nota){
       _pedidoRestaurarBorrador();_elegirCliente('ped',{id:cliente,nombre:'Cliente '+cliente,lista:'Clientes'});
       ordenes.ped=[{id:'p',n:'Producto',p:100,c:c,sub:c*100,ofNormal:150,ofPrecio:100,ofAplicada:true}];
+      if(cliente==='A')ordenes.ped=[{id:'p',n:'Producto (paquete x2)',p:150,c:c,sub:c*150,_esCaja:true,_ub:2}];
       dscGen.ped={tipo:'%',valor:10};document.getElementById('obs-ped').value=nota;renderItems();
     }
   </script><script>${codigo}</script>`;
@@ -112,6 +117,9 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     assert.equal(guardado.cola[0].data.totalConIVA,217.8);
     assert.equal(guardado.cola[0].data.tipoComprobante,'factura_a');
     assert.equal(guardado.cola[0].data.items[0].cost,25);
+    assert.equal(guardado.cola[0].data.items[0]._promoCantidadV2,true);
+    assert.equal(guardado.cola[0].data.items[0].promoPrecio,100);
+    assert.equal(guardado.cola[0].data.items[0]._ub,2);
     assert.match(guardado.cola[0].data.fechaEntrega,/^\d{4}-\d{2}-\d{2}$/);
 
     // La cola persiste después de cerrar la vista y no cruza perfil ni empresa.
@@ -129,6 +137,8 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     assert.equal(await page.evaluate(()=>_bkQueueGet().length),1);
     await page.evaluate(()=>{modo='bloqueado';return _syncPendingBackups(true);});
     assert.equal(await page.evaluate(()=>rpcCalls.length),1);
+    assert.equal(await page.evaluate(()=>rpcCalls[0].p_pedido.items[0]._promoCantidadV2),true);
+    assert.equal(await page.evaluate(()=>rpcCalls[0].p_pedido.items[0].promoAplicada),true);
     assert.equal(await page.evaluate(()=>stock),2);
     assert.equal(await page.evaluate(()=>_bkQueueGet().length),0);
     assert.equal(await page.evaluate(()=>getBackups()[0]._remitoNum),'001');

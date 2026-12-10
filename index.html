@@ -4325,7 +4325,7 @@ a:focus-visible, button:focus-visible {
       <span class="sb-icon">⚙️</span>Configuración
     </button>
   </nav>
-  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.12.07-reparto1</div>
+  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.12.10-promos1</div>
   <div id="sb-mobile-hint" style="display:none;padding:16px;text-align:center;color:var(--muted)">
     <div style="font-size:30px;margin-bottom:8px">👇</div>
     <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:3px">Navegá desde abajo</div>
@@ -7263,7 +7263,7 @@ _sysAlertMount();
           <label style="font-size:10.5px;font-weight:600;color:var(--muted);display:block;margin-bottom:6px">Tramos de precio por cantidad</label>
           <div id="mprod-tramos" style="display:flex;flex-direction:column;gap:6px"></div>
           <button type="button" onclick="_mprodTramoAdd()" style="margin-top:7px;width:100%;padding:8px;border:1px dashed oklch(70% 0.10 150);border-radius:8px;background:transparent;color:oklch(42% 0.12 150);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">+ Agregar tramo</button>
-          <div style="font-size:10.5px;color:var(--muted);margin-top:5px">Ej: desde 3 a $95 y desde 12 a $90. Al llegar a cada cantidad, el precio baja solo.</div>
+          <div style="font-size:10.5px;color:var(--muted);margin-top:5px">Ingresá el precio por unidad. El mínimo cuenta las unidades totales del producto, incluidas las que vienen en cajas o bultos.</div>
           <input type="hidden" id="mprod-cant-promo" value="">
           <input type="hidden" id="mprod-precio-promo" value="">
         </div>
@@ -11005,6 +11005,7 @@ async function _sbInsertBackup(data){
              dsc: i.dsc ? {tipo:i.dsc.tipo, valor:i.dsc.valor} : null };
     if(i._esCaja) it._esCaja=true;
     if(+(i._ub||0)>1) it._ub=+i._ub;
+    if(i._promoCantidadV2===true) it._promoCantidadV2=true;
     // Congelar el COSTO del día en que se hace el pedido (para ganancia con costo histórico)
     if(i.cost!=null) it.cost=i.cost;
     else { try{ var _pp=(typeof _prodData!=="undefined"&&_prodData)?_prodData[i.id]:null; if(_pp && _pp.precioBase!=null && _pp.precioBase>0) it.cost=_pp.precioBase; }catch(e){} }
@@ -16135,8 +16136,7 @@ function filtrar(t){
           cantInp.min = _modoCaja[t] ? 1 : _minCompraPedidoProd(itemSel[t]);
           cantInp.focus(); cantInp.select();
         }
-        // El precio promo ahora se aplica automáticamente en agregar() según la cantidad,
-        // con confirmación. Ya no se usa el botón manual.
+        // El precio por cantidad de Nuevo Pedido se calcula al actualizar el carrito.
         var promoBtnEl=document.getElementById("promo-btn-"+t);
         if(promoBtnEl) promoBtnEl.style.display="none";
       }
@@ -17527,7 +17527,6 @@ function _pgRender(){
     // OJO: _ofPrecioLista devuelve null si la oferta no aplica a ESTA lista de
     // precios. Sin el ofPre!=null, null<pre daba true y se pintaba "$0,00".
     var _tieneOf = ofVig && ofPre!=null && ofPre<pre;
-    var _tienePromo = !_tieneOf && p.precioPromo && p.cantPromo;
     var _cajaCap = _puedeCajaP(p) && p.vendePor!=="peso";
     var _esC = _cajaCap && _pgModoDe(p)==="caja";
     var _ubg = p.unidadesBulto||1;
@@ -17556,11 +17555,20 @@ function _pgRender(){
     if(_bloq){ stepper = '<button class="pg-add pg-add-bloq" disabled onclick="event.stopPropagation()">🚫 Sin stock</button>'; }
     // Precio mostrado según el modo (unidad: precio unitario; caja: precio de la caja entera)
     var _preUnitCaja = _cajaPrecioUnit(p, _tieneOf?ofPre:pre);
+    var _lineaModo=_pgLinea(p.id,_esC), _promoInfo=_promoTramosNuevoPedido(p,lista,_esC);
+    var _tramoInfo=_promoInfo.tramos[0], _multip=_esC?_ubg:1;
+    var _promoActiva=!!(_lineaModo&&_lineaModo.promoAplicada);
     var precioHtml = _esC
       ? '<div class="pg-price">$'+fM(_preUnitCaja*_ubg)+' <span style="font-size:10px;color:var(--muted)">/'+(p.unidadBulto||"caja")+'</span></div>'
       : (_tieneOf
         ? '<div class="pg-price"><span style="text-decoration:line-through;color:var(--muted);font-size:11px">$'+fM(pre)+'</span> <b style="color:#d9402b">$'+fM(ofPre)+'</b></div>'
-        : '<div class="pg-price">$'+fM(pre)+'</div>'+(_tienePromo?'<div style="font-size:9.5px;color:oklch(50% 0.13 150);font-weight:700;margin-top:1px">🏷️ $'+fM(p.precioPromo)+' x'+p.cantPromo+'+</div>':''));
+        : '<div class="pg-price">$'+fM(pre)+'</div>');
+    if(_promoActiva){
+      precioHtml='<div class="pg-price">$'+fM(_lineaModo.p*_multip)+' <span style="font-size:10px;color:var(--muted)">'+(_esC?'/'+escHtml(p.unidadBulto||"caja"):'c/u')+'</span></div>'+
+        '<div class="cart-promo-pill">PROMO ACTIVA</div>';
+    }else if(_tramoInfo&&(!_tieneOf||_esC)){
+      precioHtml+='<div style="font-size:10px;color:var(--green);font-weight:700;margin-top:2px">🏷️ $'+fM(_tramoInfo.precio*_multip)+(_esC?' por '+escHtml(p.unidadBulto||"caja"):' c/u')+' desde '+_tramoInfo.desde+' u. totales</div>';
+    }
     // Toggle Unidad / Caja (solo si el producto admite caja)
     var _tgOn="border:1px solid var(--accent);background:var(--accent);color:#fff;";
     var _tgOff="border:1px solid var(--border);background:transparent;color:var(--muted);";
@@ -17575,7 +17583,7 @@ function _pgRender(){
       (_bloq?'<div style="position:absolute;top:5px;right:5px;z-index:3;background:#6b7280;color:#fff;font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:8px">SIN STOCK</div>':
        (_sinFicha?'<div title="Este producto todavía no está cargado en el inventario" style="position:absolute;top:5px;right:5px;z-index:3;background:#b45309;color:#fff;font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:8px">⚠️ SIN STOCK CARGADO</div>':''))+
       (_tieneOf?'<div style="position:absolute;top:5px;left:5px;z-index:2;background:#d9402b;color:#fff;font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:8px">🔥 '+escHtml(_ofNombre(p))+'</div>':
-       (_tienePromo?'<div style="position:absolute;top:5px;left:5px;z-index:2;background:oklch(52% 0.13 150);color:#fff;font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:8px">🏷️ PROMO</div>':''))+
+       (_tramoInfo?'<div style="position:absolute;top:5px;left:5px;z-index:2;background:oklch(52% 0.13 150);color:#fff;font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:8px">🏷️ PROMO</div>':''))+
       foto2+
       '<div class="pg-info"><div class="pg-nom">'+(p.n||"")+(p.detalles?' <span onclick="abrirProdLightbox(\''+p.id+'\',event)" style="cursor:pointer" title="Ver detalles">ℹ️</span>':'')+'</div>'+precioHtml+'</div>'+
       toggleHtml+
@@ -17713,7 +17721,6 @@ function _pgSetCant(id, val, e){
     if(!l) return;
   }
   l.c = esCaja ? n*ub : n;
-  _recalcPromoVigente(l);
   _cartRecalcSub(l);
   renderItems('ped');
   _pgRender();
@@ -17743,11 +17750,11 @@ function _pgDelta(id, d, e){
   if(d>0 && !_stkPuedeCantidad(id,_stkCantEnItems(ordenes['ped'],id)+_pasoStock,p.n,null,true)) return;
   if(esCaja){
     // Línea de CAJA: se guarda en unidades totales, con nombre "(caja xN)" y precio unitario de la caja
-    var ub=p.unidadesBulto||1;
+    var ub=+p.unidadesBulto||1;
     var preU=_cajaPrecioUnit(p, tieneOf?ofPre:preNormal);
     var lc=_pgLinea(id,true);
     if(d>0){
-      if(lc){ lc.c+=ub; }
+      if(lc){ lc.c=+lc.c+ub; }
       else { lc={id:p.id, n:(p.n||"")+" ("+(p.unidadBulto||"caja")+" x"+ub+")", p:preU, c:ub, sub:0, _esCaja:true, _ub:ub}; ordenes['ped'].push(lc); }
       lc.sub=lc.p*lc.c;
     } else if(lc){
@@ -17763,21 +17770,19 @@ function _pgDelta(id, d, e){
   var minU=_minCompraPedidoProd(p);
   var exist=(ordenes['ped']||[]).find(function(x){return x.id===p.id && !x._esCaja;});
   if(d>0){
-    if(exist){ exist.c+=1; }
+    if(exist){ exist.c=+exist.c+1; }
     else {
       var pre = tieneOf ? ofPre : preNormal;
       exist = {id:p.id,n:p.n,p:pre,c:minU,sub:pre*minU};   // arranca en la cantidad mínima
       if(tieneOf){ exist.ofPrecio=ofPre; exist.ofNormal=preNormal; exist.ofAplicada=true; } // oferta aplicada por defecto
       ordenes['ped'].push(exist);
     }
-    var _activo=_recalcPromoVigente(exist);
     _cartRecalcSub(exist);
-    if(_activo) showNotif("🏷️ Precio promo aplicado: $"+fM(exist.p)+" c/u","ok");
   } else {
     if(exist){
       // No permitir bajar del mínimo: si baja de ahí, se saca del pedido
       if(exist.c-1 < minU){ ordenes['ped']=ordenes['ped'].filter(function(x){return x!==exist;}); }
-      else { exist.c-=1; _recalcPromoVigente(exist); _cartRecalcSub(exist); }
+      else { exist.c-=1; _cartRecalcSub(exist); }
     }
   }
   renderItems('ped');
@@ -17794,18 +17799,57 @@ function _cartCalc(){
   return {subBase:subBase, subItemDsc:subItemDsc, montoDsc:montoDsc, total:total, dg:dg};
 }
 
-// Revalida todas las promociones antes de mostrar o confirmar el pedido. Esto
-// tambien corrige lineas que ya estaban en el carrito cuando se actualizo el
-// panel o que habian quedado con el precio normal por el bug de ofertaHasta.
+// En Nuevo Pedido c siempre son unidades reales: un bulto x5 guarda c=5.
+// Los tramos nuevos y los campos compatibles se publican como precio por unidad.
+// Nunca inferir un precio de caja a partir de un precio promo más alto.
+function _promoTramosNuevoPedido(p,lista,esCaja){
+  if(!p||p.vendePor==="peso")return {normal:0,tramos:[]};
+  var precio=+_precioDe(p,lista);
+  var normal=esCaja?_cajaPrecioUnit(p,precio):precio;
+  var tramos=normal>0?_tramosDe(p).map(function(t){
+    return {desde:+t.desde,precio:Math.round(+t.precio*100)/100};
+  }).filter(function(t){return Number.isInteger(t.desde)&&t.desde>0&&t.precio>0&&t.precio<normal-0.005;}):[];
+  return {normal:normal,tramos:tramos};
+}
+function _promoTramoAlcanzado(tramos,cantidad){
+  var tramo=null;
+  tramos.forEach(function(t){if(cantidad>=t.desde)tramo=t;});
+  return tramo;
+}
+// Revalidar todas las presentaciones del mismo SKU juntas, sin tocar stock,
+// descuentos manuales, precios de oferta aplicados ni pedidos ya guardados.
 function _cartRevalidarPromos(){
-  var cambios=0;
-  (ordenes['ped']||[]).forEach(function(it){
-    if(!it || it._esCaja || it.esPeso) return;
-    var precioAntes=+(it.p||0);
-    var activaAntes=!!it.promoAplicada;
-    _recalcPromoVigente(it);
-    _cartRecalcSub(it);
-    if(precioAntes!==+(it.p||0) || activaAntes!==!!it.promoAplicada) cambios++;
+  var cambios=0,items=ordenes.ped||[],lista=tipoLista.ped||"Clientes",totales=new Map();
+  items.forEach(function(it){
+    if(!it||it.pendiente||it.esPeso||!(+it.c>0))return;
+    var id=String(it.id);
+    totales.set(id,(totales.get(id)||0)+Number(it.c));
+  });
+  if(!totales.size)return cambios;
+  var productos=new Map();
+  (dbStock||[]).forEach(function(p){if(p&&totales.has(String(p.id)))productos.set(String(p.id),p);});
+  items.forEach(function(it){
+    if(!it||it.pendiente||it.esPeso||!(+it.c>0))return;
+    var precioAntes=+it.p, activaAntes=!!it.promoAplicada, normalAntes=+it.promoNormal;
+    if(it.ofAplicada){
+      if(activaAntes){delete it.promoAplicada;delete it.promoPrecio;delete it.promoNormal;}
+    }else{
+      var p=productos.get(String(it.id));
+      // Sin catálogo en caché no inventar ni quitar el precio guardado del borrador.
+      if(!p)return;
+      var info=_promoTramosNuevoPedido(p,lista,!!it._esCaja);
+      var tramo=_promoTramoAlcanzado(info.tramos,totales.get(String(it.id)));
+      if(tramo){
+        it.p=tramo.precio;it.promoPrecio=tramo.precio;it.promoNormal=info.normal;it.promoAplicada=true;
+      }else if(activaAntes){
+        var normal=info.normal>0?info.normal:normalAntes;
+        if(!(normal>0))return;
+        it.p=normal;delete it.promoAplicada;delete it.promoPrecio;delete it.promoNormal;
+      }
+    }
+    if(precioAntes!==+it.p||activaAntes!==!!it.promoAplicada||(it.promoAplicada&&normalAntes!==+it.promoNormal)){
+      _cartRecalcSub(it);cambios++;
+    }
   });
   return cambios;
 }
@@ -17963,7 +18007,7 @@ function _abrirCartModal(){
   if(promosCorregidas){
     renderItems('ped');
     if(typeof _pgRender==="function") _pgRender();
-    showNotif("Promo por cantidad aplicada en "+promosCorregidas+" producto"+(promosCorregidas!==1?"s":""),"ok");
+    showNotif("Se actualizaron los precios por cantidad del pedido.","info");
   }
   if(cc) cc.textContent = (cli&&cli.value)? "· "+cli.value : "";
   _cartObsOpen = null;   // arranca plegada, salvo que ya haya una observación escrita
@@ -17994,20 +18038,21 @@ function _renderCartModal(){
     var ofDesc = tieneOf ? Math.round((1-it.ofPrecio/it.ofNormal)*100) : 0;
     var tienePromo = !!(it.promoAplicada && it.promoNormal && it.promoPrecio);
     var promoDesc = tienePromo ? Math.round((1-it.promoPrecio/it.promoNormal)*100) : 0;
+    var ubCart=it._esCaja?_itBulto(it):0, factorCart=ubCart||1, medidaCart=ubCart?' c/bulto':' c/u';
     var precioHtml;
     if(tieneOf && it.ofAplicada){
-      precioHtml = '<span style="text-decoration:line-through;color:var(--muted)">$'+fM(it.ofNormal)+'</span> <b style="color:#d9402b">$'+fM(it.ofPrecio)+'</b> c/u <span style="font-size:10px;background:oklch(92% 0.07 150);color:oklch(38% 0.12 150);padding:1px 5px;border-radius:5px;font-weight:700">🔥 −'+ofDesc+'%</span>';
+      precioHtml = '<span style="text-decoration:line-through;color:var(--muted)">$'+fM(it.ofNormal*factorCart)+'</span> <b style="color:#d9402b">$'+fM(it.ofPrecio*factorCart)+'</b>'+medidaCart+' <span style="font-size:10px;background:oklch(92% 0.07 150);color:oklch(38% 0.12 150);padding:1px 5px;border-radius:5px;font-weight:700">🔥 −'+ofDesc+'%</span>';
     } else if(tienePromo){
-      precioHtml = '<span style="text-decoration:line-through;color:var(--muted)">$'+fM(it.promoNormal)+'</span> '+
-        '<b style="color:oklch(42% 0.12 150)">$'+fM(it.promoPrecio)+'</b> c/u '+
+      precioHtml = '<span style="text-decoration:line-through;color:var(--muted)">$'+fM(it.promoNormal*factorCart)+'</span> '+
+        '<b style="color:oklch(42% 0.12 150)">$'+fM(it.promoPrecio*factorCart)+'</b>'+medidaCart+' '+
         '<span class="cart-promo-pill">PROMO ACTIVA · −'+promoDesc+'%</span>';
     } else {
-      precioHtml = '$'+fM(it.p)+' c/u';
+      precioHtml = '$'+fM(it.p*factorCart)+medidaCart;
     }
     var fila='<div class="cart-item">'+
       '<div class="cart-it-info"><div class="cart-it-nom">'+(it.n||"")+'</div>'+
         '<div class="cart-it-price">'+precioHtml+(hasDsc?' · <span style="color:var(--green);font-weight:700">'+dscLbl+'</span>':'')+'</div></div>'+
-      '<div class="cart-it-step"><button onclick="_cartDelta('+i+',-1)">−</button><span>'+it.c+'</span><button onclick="_cartDelta('+i+',1)">+</button></div>'+
+      '<div class="cart-it-step"><button onclick="_cartDelta('+i+',-1)">−</button><span title="'+(ubCart?it.c+' unidades en total':'Cantidad de unidades')+'">'+(ubCart?(it.c/ubCart)+' × '+ubCart:it.c)+'</span><button onclick="_cartDelta('+i+',1)">+</button></div>'+
       '<div class="cart-it-sub">$'+fM(it.sub)+'</div>'+
       (tieneOf?'<button class="cart-it-ofbtn'+(it.ofAplicada?' on':'')+'" onclick="_cartToggleOferta('+i+')" title="'+(it.ofAplicada?"Cancelar oferta":"Aplicar oferta")+'">🔥</button>':'')+
       '<button class="cart-it-dscbtn'+(hasDsc?' on':'')+'" onclick="_cartToggleDsc('+i+')" title="Descuento del producto">🏷️</button>'+
@@ -18221,13 +18266,12 @@ function _cartDelta(i,d){
   var it=ordenes['ped'][i];
   if(!it) return;
   if(d>0 && !_pedPuedeAgregar(it.id,true)) return;
-  if(d>0 && !_stkPuedeCantidad(it.id,_stkCantEnItems(ordenes['ped'],it.id)+d,it.n,null,true)) return;
-  it.c+=d;
+  var paso=(it._esCaja&&_itBulto(it))||1;
+  if(d>0 && !_stkPuedeCantidad(it.id,_stkCantEnItems(ordenes['ped'],it.id)+d*paso,it.n,null,true)) return;
+  it.c=+it.c+d*paso;
   if(it.c<=0){ ordenes['ped'].splice(i,1); if(_cartDscOpen===i) _cartDscOpen=-1; }
   else {
-    var _activo=_recalcPromoVigente(it);
     _cartRecalcSub(it);
-    if(_activo) showNotif("🏷️ Precio promo aplicado: $"+fM(it.p)+" c/u","ok");
   }
   renderItems('ped');
   _renderCartModal();
@@ -18258,7 +18302,7 @@ async function agregar(t){
     var _nomc=(_pc.n||"")+" ("+(_pc.unidadBulto||"caja")+" x"+_ubc+")";
     var _existC=ordenes[t].find(function(x){return x.id===_pc.id && x._esCaja;});
     if(t==="ped" && !_stkPuedeCantidad(_pc.id,_stkCantEnItems(ordenes[t],_pc.id)+_cantUc,_pc.n,null,true)) return;
-    if(_existC){ _existC.c+=_cantUc; _existC.sub=_existC.p*_existC.c; }
+    if(_existC){ _existC.c=+_existC.c+_cantUc; _existC.sub=_existC.p*_existC.c; }
     else { ordenes[t].push({id:_pc.id, n:_nomc, p:_preUc, c:_cantUc, sub:_preUc*_cantUc, _esCaja:true, _ub:_ubc}); }
     renderItems(t);
     document.getElementById("bus-"+t).value="";
@@ -18281,7 +18325,7 @@ async function agregar(t){
   var _pp=_promoPrecioUnitarioSeguro(itemSel[t],itemSel[t].precioPromo,_precioNormal,{n:itemSel[t].n}), _cp=itemSel[t].cantPromo;
   // Consolidar por producto: ver si ya está en el pedido para sumar la cantidad total
   var exist=ordenes[t].find(function(x){return x.id===itemSel[t].id && !x._esCaja;});
-  var cantTotal=cant + (exist?exist.c:0);
+  var cantTotal=cant + (exist?+exist.c:0);
   // Respetar la cantidad mínima del producto (modo unidad)
   var _minU = _minCompraPedidoProd(itemSel[t]);
   if(cantTotal < _minU){ cant = _minU - (exist?exist.c:0); cantTotal = _minU; showNotif("Mínimo "+_minU+" u. para \""+(itemSel[t].n||"")+"\" — se ajustó","err"); }
@@ -18292,7 +18336,7 @@ async function agregar(t){
   // Promo por cantidad: si no hay oferta, hay promo y la cantidad TOTAL alcanza el mínimo,
   // preguntar si aplicar el precio promo (la oferta tiene prioridad).
   var usarPromo=false;
-  if(!_ofP && _pp && _cp && cantTotal>=_cp){
+  if(t!=="ped" && !_ofP && _pp && _cp && cantTotal>=_cp){
     if(exist && exist.promoAplicada){ usarPromo=true; }
     else {
       var _ok=await _confirmar({
@@ -18366,7 +18410,7 @@ function _scrollAItems(t){
 }
 
 function renderItems(t){
-  if(t==="ped") _pedidoGuardarBorrador();
+  if(t==="ped"){_cartRevalidarPromos();_pedidoGuardarBorrador();}
   var wrap=document.getElementById("items-"+t);
   var subtotalBase = ordenes[t].reduce(function(s,i){return s+(i.p*i.c);},0);
   var subtotalConItemDsc = ordenes[t].reduce(function(s,i){return s+i.sub;},0);
@@ -18438,7 +18482,7 @@ function renderItems(t){
       (_itPeso ? _cantInpHtml : _inpUnidad)+
       '<span class="item-name">'+it.n+
         (it.ofAplicada ? ' <span style="font-size:9px;font-weight:800;background:oklch(58% 0.13 25);color:#fff;padding:1px 5px;border-radius:8px;vertical-align:middle;white-space:nowrap">🔥 OFERTA</span>' : '')+
-        (it.promoAplicada ? ' <span style="font-size:9px;font-weight:800;background:oklch(52% 0.13 150);color:#fff;padding:1px 5px;border-radius:8px;vertical-align:middle;white-space:nowrap">🏷️ PROMO</span>' : '')+
+        ' <span data-item-promo'+(it.promoAplicada?'':' hidden')+' style="font-size:9px;font-weight:800;background:oklch(52% 0.13 150);color:#fff;padding:1px 5px;border-radius:8px;vertical-align:middle;white-space:nowrap">🏷️ PROMO</span>'+
       '</span>'+
       stkBadge+
       '<span class="item-sub">'+
@@ -18477,6 +18521,11 @@ function editarCantItem(inp){
   if(isNaN(val)||val<=0){ inp.style.borderColor="var(--red)"; return; }
   var it=ordenes[t][i]; if(!it) return;
   if(t==="ped"){
+    var ubEditar=it._esCaja?_unidadesBultoSeguras(null,it):0;
+    if(ubEditar>1&&val%ubEditar!==0){
+      inp.style.borderColor="var(--red)";inp.title="Ingresá unidades en múltiplos de "+ubEditar;
+      return;
+    }
     var otrasStock=_stkCantEnItems(ordenes[t],it.id)-+(it.c||0);
     if(!_stkPuedeCantidad(it.id,otrasStock+val,it.n,null,true)){
       inp.value=it.c;
@@ -18503,6 +18552,18 @@ function editarCantItem(inp){
     var subBase=it.p*val;
     it.sub=it.disc.tipo==="%"?subBase*(1-it.disc.valor/100):Math.max(0,subBase-it.disc.valor);
   }
+  if(t==="ped"){
+    _cartRevalidarPromos();
+    // Puede cambiar el precio de la otra presentación del mismo SKU. Actualizar
+    // las etiquetas sin recrear inputs ni cerrar el teclado del vendedor.
+    document.querySelectorAll("#items-ped .item-row").forEach(function(row,idx){
+      var linea=ordenes.ped[idx];if(!linea||String(linea.id)!==String(it.id))return;
+      var sub=row.querySelector(".item-sub"),badge=row.querySelector("[data-item-promo]");
+      if(badge)badge.hidden=!linea.promoAplicada;
+      if(sub)sub.innerHTML=(linea.disc&&linea.disc.valor>0?'<span class="rem-item-precio-orig">$'+fM(linea.p*linea.c)+'</span> ':'')+'$'+fM(linea.sub);
+    });
+    _pedidoGuardarBorrador();
+  }
   // Recalcular totales sin re-renderizar (para no perder el foco)
   var subtotalConItemDsc=ordenes[t].reduce(function(s,x){return s+x.sub;},0);
   var totalFinal=subtotalConItemDsc;
@@ -18510,6 +18571,7 @@ function editarCantItem(inp){
   if(dg){ var m=dg.tipo==="%"?subtotalConItemDsc*dg.valor/100:Math.min(dg.valor,subtotalConItemDsc); totalFinal=subtotalConItemDsc-m; }
   var totalEl=document.getElementById("total-"+t);
   if(totalEl) totalEl.textContent=fM(totalFinal);
+  if(t==="ped")_updatePedFloatSummary(ordenes.ped,totalFinal);
   // Actualizar solo el subtotal de esta fila
   var row=inp.closest(".item-row");
   if(row){
@@ -18744,12 +18806,14 @@ async function _prepararPedidoSinPdf(){
   if(_pedidoCaptura){showNotif("Ya estamos guardando el pedido anterior.","info");return;}
   if(!ordenes.ped.length){showNotif("Agregá al menos un producto antes de finalizar.","warn");return;}
   if(!_pedidoLocalScope()){showNotif("No se pudo identificar la sesión para guardar el pedido. No cierres la app ni borres el carrito.","err");return;}
-  if(!(await _pedConfirmarDescuentosFuertes(ordenes.ped,tipoLista.ped||"Clientes"))) return;
   _pedidoRestaurarBorrador();
+  _cartRevalidarPromos();
+  if(!(await _pedConfirmarDescuentosFuertes(ordenes.ped,tipoLista.ped||"Clientes"))) return;
   if(!ordenes.ped.length||!_pedidoGuardarBorrador()){
     showNotif("No se pudo guardar el borrador. No se envió el pedido; revisá la sesión y el espacio disponible.","err");return;
   }
-  var f=JSON.parse(JSON.stringify(_pedidoFormulario())), items=f.items, dg=f.descuento;
+  var f=JSON.parse(JSON.stringify(_pedidoFormulario())), dg=f.descuento;
+  var items=f.items.map(function(i){return Object.assign({_promoCantidadV2:true},i);});
   var bruto=items.reduce(function(s,i){
     return s+(i.ofAplicada&&i.ofNormal?i.ofNormal:i.promoAplicada&&i.promoNormal?i.promoNormal:i.p)*i.c;
   },0);
@@ -24856,7 +24920,9 @@ function _normalizarPromoBultoItem(it,lista){
 // Compatibilidad con pedidos creados por versiones que guardaban el precio
 // promocional, pero perdían la marca de PROMO al elegir el comprobante.
 function _completarPromoItemPedido(it, lista){
-  if(!it) return it;
+  // Los pedidos nuevos ya guardan el precio y la marca comerciales. Las heurísticas
+  // para pedidos históricos no deben revalorizar esas líneas al abrir Backup.
+  if(!it||it._promoCantidadV2===true) return it;
   if(it.promoAplicada) _normalizarPromoBultoItem(it,lista);
   if((it.ofAplicada&&it.ofNormal&&it.ofPrecio) || (it.promoAplicada&&it.promoNormal&&it.promoPrecio)) return it;
   if(typeof dbStock==="undefined" || !Array.isArray(dbStock)) return it;
@@ -26230,6 +26296,7 @@ async function _confirmarTipoYFecha(tipo, fechaEntrega, diaEntrega){
     if(_esPedidoNuevo){
       var p=(dbStock||[]).find(function(p){return String(p.id)===String(i.id);});
       if(i.cost!=null) it.cost=i.cost; else if(p&&+p.precioBase>0) it.cost=+p.precioBase;
+      if(i._promoCantidadV2===true) it._promoCantidadV2=true;
     }
     if(i._esCaja) it._esCaja=true;
     if(+(i._ub||0)>1) it._ub=+i._ub;
@@ -27569,6 +27636,7 @@ async function confirmarBackupComoRemito(bkParam,lote){
     };
     if(i._esCaja) _itemAprobado._esCaja=true;
     if(+(i._ub||0)>1) _itemAprobado._ub=+i._ub;
+    if(i._promoCantidadV2===true) _itemAprobado._promoCantidadV2=true;
     // La aprobación no debe borrar el origen promocional del precio.
     if(i.et) _itemAprobado.et=i.et;
     if(i.ofNormal&&i.ofPrecio){
@@ -33116,7 +33184,11 @@ function csRenderProds() {
     var _ofVig = _ofVigente(p);
     var _ofPV = _ofVig ? _ofPrecioLista(p, lista) : null;
     var _tieneOf = _ofPV && _ofPV < pre;
-    var _tienePromo = !_tieneOf && p.precioPromo && p.cantPromo;
+    var cajaCS=_csT==="ped"&&_soloCajaP(p)&&_puedeCajaP(p), ubCS=cajaCS?+p.unidadesBulto:1;
+    var tramoCS=_csT==="ped"?_promoTramosNuevoPedido(p,lista,cajaCS).tramos[0]:
+      p.precioPromo&&p.cantPromo?{desde:+p.cantPromo,precio:+p.precioPromo}:null;
+    if(cajaCS){pre=_cajaPrecioUnit(p,pre)*ubCS;_ofPV=_ofPV?_cajaPrecioUnit(p,_ofPV)*ubCS:null;_tieneOf=_ofPV>0&&_ofPV<pre;}
+    var _tienePromo = !_tieneOf && tramoCS;
     var badgeInline = _tieneOf
       ? ' <span style="font-size:9px;font-weight:800;background:oklch(58% 0.18 25);color:#fff;padding:1px 5px;border-radius:7px;white-space:nowrap;vertical-align:middle">🔥 OFERTA</span>'
       : (_tienePromo ? ' <span style="font-size:9px;font-weight:800;background:oklch(52% 0.13 150);color:#fff;padding:1px 5px;border-radius:7px;white-space:nowrap;vertical-align:middle">🏷️ PROMO</span>' : '');
@@ -33124,7 +33196,7 @@ function csRenderProds() {
       ? '<div class="cs-solo-price"><span style="text-decoration:line-through;color:var(--muted);font-size:11px;font-weight:500;margin-right:4px">$'+fM(pre)+'</span><span style="color:oklch(58% 0.18 25)">$'+fM(_ofPV)+'</span></div>'
       : '<div class="cs-solo-price">$'+fM(pre)+'</div>';
     var promoLineHtml = _tienePromo
-      ? '<div style="font-size:10.5px;color:oklch(50% 0.13 150);font-weight:600;margin-top:1px">🏷️ $'+fM(p.precioPromo)+' c/u llevando '+p.cantPromo+'+</div>'
+      ? '<div style="font-size:10.5px;color:oklch(50% 0.13 150);font-weight:600;margin-top:1px">🏷️ $'+fM(tramoCS.precio*ubCS)+(cajaCS?' por '+escHtml(_cajaLbl(p)):' c/u')+' desde '+tramoCS.desde+' u. totales</div>'
       : '';
     var fotoEl = p.foto
       ? '<img class="cs-solo-foto" src="'+p.foto+'" onclick="abrirProdLightbox(&quot;'+p.id+'&quot;,event)" onerror="this.outerHTML=\'<div class=cs-solo-foto-ph>📦</div>\'" loading="lazy">'
@@ -33136,7 +33208,7 @@ function csRenderProds() {
       fotoEl +
       '<div class="cs-solo-info">'+
         '<div class="cs-solo-nom">'+p.n+badgeInline+'</div>'+
-        '<div class="cs-solo-cod">Cód: '+p.id+'</div>'+
+        '<div class="cs-solo-cod">Cód: '+p.id+(cajaCS?' · '+escHtml(_cajaLbl(p))+' x'+ubCS:'')+'</div>'+
         stkHtml+
         priceHtml+
         promoLineHtml+
@@ -33192,7 +33264,11 @@ function csDelta(pid, d, e) {
 }
 
 function csActBadge() {
-  var total = Object.values(_csQ).reduce(function(s,v){ return s+v; }, 0);
+  var total = Object.entries(_csQ).reduce(function(s,e){
+    if(_csT!=="ped"||!e[1])return s+e[1];
+    var p=dbStock.find(function(x){return x.id===e[0];});
+    return s+e[1]*(_soloCajaP(p)&&_puedeCajaP(p)?+p.unidadesBulto:1);
+  }, 0);
   var n     = Object.values(_csQ).filter(function(v){ return v>0; }).length;
   var badge = document.getElementById("cs-hd-badge");
   var foot  = document.getElementById("cs-foot");
@@ -33216,19 +33292,25 @@ function csConfirmar() {
     if (qty <= 0) return;
     var p = dbStock.find(function(x){ return x.id===pid; });
     if (!p) return;
-    var preNormal = lista==="Patagonia" ? p.pPat : p.pCli;
+    var esBulto=_csT==="ped"&&_soloCajaP(p)&&_puedeCajaP(p);
+    if(_csT==="ped"&&!_pedPuedeAgregar(pid,true))return;
+    var ub=esBulto?+p.unidadesBulto:1;
+    qty*=ub;
+    var preNormal = _precioDe(p,lista);
     var ofPre = _ofPrecioLista(p, lista);
     var tieneOf = ofPre && ofPre<preNormal;
-    // Consolidar por producto para evaluar la promo sobre la cantidad total
-    var exist = ordenes[_csT].find(function(x){ return x.id===pid; });
+    var exist = ordenes[_csT].find(function(x){ return x.id===pid&&(_csT!=="ped"||!!x._esCaja===esBulto); });
     if(_csT==="ped" && !_stkPuedeCantidad(pid,_stkCantEnItems(ordenes[_csT],pid)+qty,p.n,null,true)) return;
-    if (exist) { exist.c += qty; }
+    if (exist) { exist.c = +exist.c+qty; }
     else {
-      exist = {id:pid, n:p.n, p:preNormal, c:qty, sub:preNormal*qty};
-      if(tieneOf){ exist.p=ofPre; exist.ofPrecio=ofPre; exist.ofNormal=preNormal; exist.ofAplicada=true; }
+      var base=esBulto?_cajaPrecioUnit(p,preNormal):preNormal;
+      exist = {id:pid, n:p.n, p:base, c:qty, sub:base*qty};
+      if(esBulto){exist.n+=" ("+(p.unidadBulto||"bulto")+" x"+ub+")";exist._esCaja=true;exist._ub=ub;}
+      var precioOferta=esBulto?_cajaPrecioUnit(p,ofPre):ofPre;
+      if(tieneOf&&precioOferta<base){ exist.p=precioOferta; exist.ofPrecio=precioOferta; exist.ofNormal=base; exist.ofAplicada=true; }
       ordenes[_csT].push(exist);
     }
-    _recalcPromoVigente(exist); // aplica promo por cantidad si corresponde (respeta oferta)
+    if(_csT!=="ped") _recalcPromoVigente(exist,lista);
     _cartRecalcSub(exist);
     added++;
   });

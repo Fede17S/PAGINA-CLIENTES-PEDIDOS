@@ -13,6 +13,8 @@ const code=[
   between('function _puedeCajaP(', '// Modo caja/unidad del método'),
   between('var _pgModos =', '// ===== FINANZAS'),
   between('function _pgRenderCats()', '// === MODAL DEL CARRITO'),
+  between('function _promoTramosNuevoPedido(', 'function _famMinValidarPedido('),
+  between('function _tramosDe(', 'function _mprodToggleOferta('),
   between('function _cartDelta(', 'var dscGenRem'),
   between('async function _sbInsertBackup(data)', 'async function _sbGetCC(')
 ].join('\n');
@@ -33,7 +35,7 @@ const code=[
      _portadaDe:()=>null,_ofVigente:()=>false,_ofPrecioLista:()=>null,
      _minCompraPedidoProd:()=>1,_cantInicialPedidoProd:()=>1,_recalcPromoVigente:()=>false,
      _cartRecalcSub:i=>{i.sub=i.p*i.c;},_promoPrecioUnitarioSeguro:()=>null,
-     renderItems(){},_renderCartModal(){},_renderCajaToggle(){},_asegurarStockParaPedido(){},
+     renderItems(t){if(t==='ped')_cartRevalidarPromos();},_renderCartModal(){},_renderCajaToggle(){},_asegurarStockParaPedido(){},
      _openFamOverlay:(title,html)=>{element('fam-overlay-body').innerHTML=html;},
      showNotif:msg=>window.notices.push(msg),notices:[],prompt:()=> '500',
      dbStock:[
@@ -67,6 +69,10 @@ const code=[
     const valido=_pedValidarDisponibles(ordenes.ped,true);
     _cartDelta(0,-1);const reduccion=ordenes.ped[0].c;
     _cartDel(0);const borrados=ordenes.ped.length;
+    dbStock.push({id:'A0372',n:'Velas de Cera Pack x 5',cat:'Venta',pCli:6774.67,unidadesBulto:5,unidadBulto:'paquete',unidadVenta:'bulto',precioPromo:6387.89,cantPromo:5,activo:true});
+    _pgDelta('A0372',1);
+    const promoBulto=element('ped-grilla').textContent, precioBulto=ordenes.ped[0].sub;
+    _cartDel(0);
     let lecturas=0;
     window._sbGetRaw=async(table,query)=>{
       if(table!=='productos'||!query.includes('empresa_id=eq.fixture')||!query.includes('select=id,codigo,activo'))throw Error('Consulta no acotada');
@@ -84,7 +90,7 @@ const code=[
     const preventa=_pedProductoDisponible(dbStock.find(p=>p.id==='C'));
     const bloqueadoPreventa=_pedProductoDisponible(dbStock.find(p=>p.id==='B'));
     return {inicio,categorias,familia,trasBloqueados,buscador,cantidadBuena,filaOculta,cantidadBloqueada,valido,reduccion,borrados,
-     lecturas,escritura,errorGuardado,sinStockTocado,remotoOculto,preventa,bloqueadoPreventa};
+     lecturas,escritura,errorGuardado,sinStockTocado,remotoOculto,preventa,bloqueadoPreventa,promoBulto,precioBulto};
    });
    assert.match(result.inicio,/1 opciones/);
    assert.match(result.inicio,/Nunca contado/);
@@ -99,6 +105,7 @@ const code=[
    assert.equal(result.lecturas,1);assert.equal(result.escritura,false);
    assert.match(result.errorGuardado,/productos no disponibles/);
    assert(result.sinStockTocado&&result.remotoOculto&&result.preventa&&!result.bloqueadoPreventa);
+   assert.match(result.promoBulto,/PROMO ACTIVA/);assert.ok(Math.abs(result.precioBulto-31939.45)<0.001);
    console.log(`Nuevo pedido ${width}px: catálogo, familias, búsqueda, cantidades, carrito y bloqueo remoto OK`);
    await page.close();
   }
