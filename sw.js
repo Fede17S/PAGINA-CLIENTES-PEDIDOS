@@ -1,6 +1,6 @@
-// DISTRIBIX Service Worker v1.100 — promociones en Nuevo Pedido
-const CACHE_NAME = 'distribix-v1.100';
-const CACHE_STATIC = 'distribix-static-v1.100';
+// DISTRIBIX Service Worker v1.103 — precios masivos y redondeo
+const CACHE_NAME = 'distribix-v1.103';
+const CACHE_STATIC = 'distribix-static-v1.103';
 
 // Se conservan los nombres usados en GitHub. PANEL-index_15.html permite probar
 // directamente el archivo de desarrollo; si no existe en producción no bloquea
@@ -35,6 +35,8 @@ const APP_SHELL = PANEL_CANDIDATES.concat([
   './ruta-historial-v1.js?v=20261120-1',
   './ruta-consolidado-v1.js?v=20261125-1',
   './recaudacion-ruta-v1.js?v=20261125-1',
+  './catalogo-pdf-v2.js?v=20261210-1',
+  './producto-ajuste-lista-v1.js?v=20261218-2',
   './qrcode-1.4.4.min.js',
   './pdfjs/pdf.min.mjs',
   './pdfjs/pdf.worker.min.mjs',
