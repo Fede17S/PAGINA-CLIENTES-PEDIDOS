@@ -4337,7 +4337,7 @@ a:focus-visible, button:focus-visible {
       <span class="sb-icon">⚙️</span>Configuración
     </button>
   </nav>
-  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.12.18-precios2</div>
+  <div id="app-version-tag" style="padding:8px 16px 12px;font-size:10px;color:var(--muted);text-align:center;opacity:.8">DISTRIBIX · v2026.12.19-pedidos1</div>
   <div id="sb-mobile-hint" style="display:none;padding:16px;text-align:center;color:var(--muted)">
     <div style="font-size:30px;margin-bottom:8px">👇</div>
     <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:3px">Navegá desde abajo</div>
@@ -5081,6 +5081,7 @@ _sysAlertMount();
   </div>
 
   <div id="bk-nc-aviso"></div>
+  <div id="bk-pendientes-locales" hidden style="margin-bottom:12px"></div>
   <div class="card" style="padding:0;overflow:visible">
     <div class="backup-split">
       <div id="backup-list"></div>
@@ -24523,6 +24524,16 @@ function _bkErrorRevisar(e){
   return !!(e&&(["STOCK_INSUFICIENTE","PEDIDO_NO_DISPONIBLE","EMPRESA_NO_AUTORIZADA"].indexOf(e.code)>=0
     || [400,401,403,404,409,422].indexOf(Number(e.status))>=0 || /sesión venció/i.test(e.message||"")));
 }
+function _bkGuardarErrorLocal(id,e){
+  _bkQueueActualizar(id,{
+    ultimoError:String(e.message||e).slice(0,280),
+    errorDetalle:{
+      codigo:e.code,http:e.status,detalles:String(e.details||"").slice(0,800),
+      sugerencia:String(e.hint||"").slice(0,500),solicitud:e.requestId
+    },
+    pausaSincronizacion:_bkErrorRevisar(e)
+  });
+}
 async function _bkEnviarGuardado(op,scope){
   // Marcar antes de intentar el POST: si la app se cierra o se pierde la
   // respuesta, el próximo intento consulta (en vivo) el mismo local_id.
@@ -24579,7 +24590,7 @@ async function guardarBackup(item){
       try{ _bkQueueRemove(item.id); }catch(storageErr){ return {confirmado:false}; }
       throw e;
     }
-    try{ _bkQueueActualizar(item.id,{ultimoError:String(e.message||e).slice(0,280),errorDetalle:{codigo:e.code,http:e.status},pausaSincronizacion:_bkErrorRevisar(e)}); }catch(storageErr){}
+    try{ _bkGuardarErrorLocal(item.id,e); }catch(storageErr){}
     if(enSegundoPlano&&_bkErrorRevisar(e)) showNotif("Pedido guardado para revisión: "+(e.message||"el servidor no lo confirmó"),"warn");
     return {confirmado:false};
   }finally{clearTimeout(timerLocal);_bkSyncBusy=false;_updateBanner();_bkProgramarSync(12000);}
@@ -24601,7 +24612,7 @@ async function _syncPendingBackups(manual,id){
       catch(e){
         if(_pedidoLocalScope()!==ctx) break;
         var revisar=_bkErrorRevisar(e);
-        _bkQueueActualizar(op.id,{ultimoError:String(e.message||e).slice(0,280),errorDetalle:{codigo:e.code,http:e.status},pausaSincronizacion:revisar});
+        _bkGuardarErrorLocal(op.id,e);
         if(!revisar){esperar=true;break;}
       }
     }
@@ -24610,6 +24621,99 @@ async function _syncPendingBackups(manual,id){
   if(hechos&&_pedidoLocalScope()===ctx) showNotif("☁️ "+hechos+" pedido"+(hechos===1?" sincronizado":"s sincronizados"),"ok");
   if(_pedidoLocalScope()===ctx&&_bkQueueGet().some(function(op){return !op.pausaSincronizacion;})) _bkProgramarSync(esperar?30000:1000);
   return !esperar;
+}
+
+// La cola no forma parte del listado de Backup: no se aprueba, factura ni
+// asigna a una ruta hasta que Supabase confirme el pedido y el remito.
+function _bkLocalBorrador(item){
+  var lineas=["BORRADOR · PEDIDO NO CONFIRMADO","No es un remito ni reserva stock.","Cliente: "+(item.clienteNom||"Mostrador"),""];
+  (item.items||[]).forEach(function(i){
+    lineas.push("• "+i.c+" × "+(i.n||i.id||"Producto"));
+  });
+  var total=item.tipoComprobante==="factura_a"&&item.totalConIVA!=null?item.totalConIVA:item.total;
+  lineas.push("","Total estimado: $"+fM(total||0));
+  return lineas.join("\n");
+}
+function _bkRenderPendientesLocales(ops){
+  var panel=document.getElementById("bk-pendientes-locales");
+  if(!panel)return;
+  var scope=_pedidoLocalScope(), online=navigator.onLine;
+  ops=(ops||_bkQueueGet()).filter(function(op){return op&&op.method==="PEDIDO_LOCAL"&&op.data;});
+  var firma=JSON.stringify([scope,online,_bkSyncBusy,ops.map(function(op){
+    return [op.id,op.intentos,op.ultimoError,op.pausaSincronizacion];
+  })]);
+  if(panel.dataset.firma===firma)return;
+  var abiertos=panel.dataset.scope===scope?new Set(Array.from(panel.querySelectorAll("details[open]"),function(d){return d.id;})):new Set();
+  panel.dataset.firma=firma;panel.dataset.scope=scope;
+  panel.hidden=!ops.length;panel.replaceChildren();
+  if(!ops.length)return;
+  function nodo(tag,txt,clase){
+    var e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(clase)e.className=clase;return e;
+  }
+  var caja=nodo("section",null,"card");
+  var titulo=nodo("h3","Pendientes de este dispositivo · "+ops.length);
+  titulo.style.margin="0 0 4px";
+  var ayuda=nodo("p","Estos pedidos todavía no se ven en otros equipos. No hay remito hasta que se confirmen.");
+  ayuda.style.cssText="margin:0 0 8px;color:var(--muted);font-size:13px";
+  caja.append(titulo,ayuda);
+  ops.forEach(function(op){
+    var item=op.data, motivo=op.errorDetalle&&op.errorDetalle.codigo;
+    var d=nodo("details");
+    d.id="bk-local-pendiente-"+op.id;
+    d.open=abiertos.has(d.id);
+    d.style.cssText="padding:8px 0;border-top:1px solid var(--border);overflow-wrap:anywhere";
+    var fecha=new Date(op.ts||item.fecha||"");
+    var etiquetaFecha=isNaN(fecha.getTime())?"":" · "+fecha.toLocaleString("es-AR",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+    var resumen=nodo("summary",(item.clienteNom||"Mostrador")+" · "+(op.pausaSincronizacion?"Requiere revisión":_bkSyncBusy?"Sincronizando…":"Pendiente de confirmación")+etiquetaFecha);
+    resumen.style.cssText="cursor:pointer;padding:4px 0;font-weight:600";
+    d.append(resumen);
+    var aviso=motivo==="STOCK_INSUFICIENTE"?"Verificá el stock con administración antes de reintentar.":motivo==="PEDIDO_NO_DISPONIBLE"?"Hay un producto que ya no está disponible. Revisá con administración.":op.ultimoError?"No se pudo confirmar. Consultá Sincronización y errores para ver el motivo.":"";
+    if(aviso){
+      var p=nodo("p",[motivo==="STOCK_INSUFICIENTE"?op.ultimoError:"",aviso].filter(Boolean).join(" "));
+      p.style.cssText="margin:6px 0;color:var(--muted);font-size:13px";d.append(p);
+    }
+    var previo=nodo("pre",_bkLocalBorrador(item));
+    previo.style.cssText="font:inherit;font-size:13px;white-space:pre-wrap;margin:6px 0 10px";d.append(previo);
+    var a=nodo("div");a.style.cssText="display:flex;flex-wrap:wrap;gap:6px";
+    var copia=nodo("button","Copiar borrador","btn btn-ghost btn-sm");copia.type="button";
+    copia.onclick=async function(){
+      if(_pedidoLocalScope()!==scope||!_bkQueueGet().some(function(x){return x.id===op.id;}))return;
+      try{await navigator.clipboard.writeText(previo.textContent);showNotif("Borrador copiado","ok");}
+      catch(e){showNotif("No se pudo copiar. Podés seleccionar el texto del borrador.","warn");}
+    };
+    a.append(copia);
+    if(online){
+      var wa=nodo("a","WhatsApp · enviar borrador","btn btn-ghost btn-sm");
+      wa.style.textDecoration="none";
+      wa.href="https://wa.me/?text="+encodeURIComponent(previo.textContent);wa.target="_blank";wa.rel="noopener noreferrer";
+      wa.onclick=function(e){
+        if(_pedidoLocalScope()!==scope||!_bkQueueGet().some(function(x){return x.id===op.id;})){e.preventDefault();return;}
+        if((window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform())||/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"")){
+          e.preventDefault();_cc2AbrirWhatsAppSeguro(wa.href);
+        }
+      };
+      a.append(wa);
+    }
+    var re=nodo("button",_bkSyncBusy?"Sincronizando…":"Reintentar este pedido","btn btn-primary btn-sm");re.type="button";re.disabled=!online||_bkSyncBusy;
+    re.onclick=async function(){
+      if(_pedidoLocalScope()!==scope||!navigator.onLine||_bkSyncBusy)return;
+      await _syncPendingBackups(true,op.id);
+      if(_pedidoLocalScope()===scope&&_bkQueueGet().some(function(x){return x.id===op.id;})){
+        showNotif("El pedido sigue guardado en este dispositivo. Revisá el motivo antes de volver a intentar.","warn");
+      }
+    };
+    a.append(re);d.append(a);caja.append(d);
+  });
+  panel.append(caja);
+}
+function _bkAbrirPendienteLocal(id){
+  if(!_bkQueueGet().some(function(op){return op.id===id&&op.method==="PEDIDO_LOCAL"&&op.data;}))return;
+  verTab("backup",document.getElementById("nav-backup"));
+  var sec=document.getElementById("backup");
+  if(!sec||!sec.classList.contains("active"))return;
+  _bkRenderPendientesLocales();
+  var d=document.getElementById("bk-local-pendiente-"+id);
+  if(d){d.open=true;d.scrollIntoView({block:"nearest"});d.querySelector("summary").focus();}
 }
 
 function subirBackupFirebase(item){ /* no-op */ }
@@ -25539,6 +25643,7 @@ function _ncBackupAviso(){
 function renderBackup(){
   var wrap = document.getElementById("backup-list");
   if(!wrap) return;
+  _bkRenderPendientesLocales();
   var _posicion = _bkCapturarScroll(wrap);
   try { _ncBackupAviso(); } catch(e){}
   var all = getBackups();
@@ -26352,7 +26457,7 @@ async function _confirmarTipoYFecha(tipo, fechaEntrega, diaEntrega){
   }catch(e){
     console.warn("[Pedido] confirmación rechazada:", e&&e.message);
     var _msgPed=(e&&e.code==="STOCK_INSUFICIENTE")
-      ? "🚫 Pedido cancelado: "+e.message
+      ? "🚫 Pedido no confirmado: "+e.message+" Corregí las cantidades en el mismo carrito."
       : "🚫 No se confirmó el pedido: "+((e&&e.message)||"no se pudo verificar el stock");
     showNotif(_msgPed,"err");
     // Mantener los productos y el cliente en pantalla para que el vendedor
@@ -26369,7 +26474,7 @@ async function _confirmarTipoYFecha(tipo, fechaEntrega, diaEntrega){
     limpiarFormulario(_formTipoPedido); limpiarCliente(_formTipoPedido, true);
   }
   if(_esPedidoNuevo&&!resultadoPedido.confirmado){
-    showNotif("Pedido guardado en este teléfono. Pendiente de confirmación en el servidor.","warn");return;
+    showNotif("Pedido guardado en este dispositivo. Miralo en Backup de Pedidos → Pendientes de este dispositivo.","warn");return;
   }
   if(_esPedidoNuevo&&(!mismoFormulario||!window.jspdf||!window.jspdf.jsPDF||window._tabActual!=="pedido")){
     showNotif("Pedido confirmado · remito "+bk._remitoNum,"ok");return;
@@ -29939,6 +30044,7 @@ function _updateBanner(){
   var action  = document.getElementById("offline-action-btn");
   if(!banner) return;
   var pedidosLocales=_bkQueueGet();
+  _bkRenderPendientesLocales(pedidosLocales);
   var n=_offlineQueue.length+pedidosLocales.length;
   if(navigator.onLine){
     var pendientes=n;
@@ -44587,7 +44693,7 @@ async function _rvtGuardarVisita(){
 <script src="stock-integridad-v3.js?v=20260930-1"></script>
 <script src="stock-operaciones-v2.js?v=20260929-1"></script>
 <script src="remito-diseno-v2.js?v=20261118-2"></script>
-<script src="sync-avisos-v1.js?v=20261201-1"></script>
+<script src="sync-avisos-v1.js?v=20261219-1"></script>
 <script src="iclap-catalogo-v1.js?v=20261119-2"></script>
 <script src="pedidos-proveedor-v2.js?v=20261119-3"></script>
 <script src="reparto-revision-v1.js?v=20261207-2"></script>

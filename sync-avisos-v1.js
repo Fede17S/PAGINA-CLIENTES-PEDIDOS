@@ -50,7 +50,8 @@
   function explain(op){
     var d=detail(op);
     if(op.method==='PEDIDO_LOCAL'){
-      if(d.codigo==='STOCK_INSUFICIENTE'||d.codigo==='PEDIDO_NO_DISPONIBLE')return 'El servidor no confirmó el stock o la disponibilidad. No se emitió el remito. El pedido sigue guardado; revisá con administración antes de reintentar.';
+      if(d.codigo==='STOCK_INSUFICIENTE')return 'No alcanzó el stock para confirmar el pedido. Sigue guardado en este dispositivo y no se emitió un remito. Revisá el pedido y verificá el inventario antes de reintentar.';
+      if(d.codigo==='PEDIDO_NO_DISPONIBLE')return 'El pedido tiene un producto no disponible. Sigue guardado en este dispositivo y no se emitió un remito. Revisalo con administración antes de reintentar.';
       if(op.pausaSincronizacion)return 'El pedido sigue guardado en el teléfono. Revisá el detalle y reintentá cuando se resuelva el problema.';
       return 'Pedido guardado en este teléfono. Se enviará con los mismos productos y precios cuando vuelva la conexión.';
     }
@@ -218,6 +219,9 @@
       agregarReferenciasRuta(card,op);
       card.append(technical(op));
       var actions=node('div',null,'sa-actions');
+      if(op.method==='PEDIDO_LOCAL'&&op.data&&typeof w._bkAbrirPendienteLocal==='function'){
+        actions.append(button('Ver pedido local',function(){close();w._bkAbrirPendienteLocal(op.id);}));
+      }
       var send=button('Avisar al programador',function(){showReport(op);});actions.append(send);
       var conflicto=typeof w._conflictoRutaEnCola==='function'&&w._conflictoRutaEnCola(op);
       if(!stock(op)&&!conflicto){var re=button(op.method==='PEDIDO_LOCAL'?'Reintentar pedido':'Reintentar en orden',function(){retry(op.id);});re.disabled=(op.method==='PEDIDO_LOCAL'?!!w._bkSyncBusy:!!w._isSyncing)||!navigator.onLine;actions.append(re);}

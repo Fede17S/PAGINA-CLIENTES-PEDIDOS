@@ -60,6 +60,15 @@ await test('manual siempre se confirma aun en preventa',async()=>{const f=fixtur
 await test('vendedor termina el pedido sin un segundo modal de stock',async()=>{const f=fixture();f.c.currentUser={role:'vendedor',name:'Vendedora'};
   await f.call('pedido_confirmar_atomico',{p_local_id:'pedido-local',p_pedido:{},p_items_stock:[{codigo:'A',cant:2}]});
   assert.equal(f.prompts.length,0);assert.equal(f.writes.length,1);assert.match(f.writes[0].path,/pedido_confirmar_atomico$/);});
+await test('el pedido consulta stock en vivo antes de la RPC, sin tomar el saldo de pantalla',async()=>{
+  const f=fixture(),payload={p_local_id:'pedido-local',p_pedido:{},p_items_stock:[{codigo:'A',cant:1}]};
+  f.data.A=0;
+  await assert.rejects(f.call('pedido_confirmar_atomico',payload),e=>e.code==='STOCK_INSUFICIENTE'&&!e.status&&/hay 0 y querés sacar 1/.test(e.message));
+  assert.equal(f.writes.length,0);
+  f.c.stockData.A=0;f.data.A=1;
+  await f.call('pedido_confirmar_atomico',payload);
+  assert.equal(f.writes.length,1);
+});
 await test('confirmación manual previa se consume una sola vez',async()=>{const f=fixture();f.c.StockSeguro.autorizarManual('A',10,12);
   await f.call('stock_ajustar_manual_atomico',{p_codigo:'A',p_nuevo:12,p_esperado:10});assert.equal(f.prompts.length,0);
   f.data.A=10;await f.call('stock_ajustar_manual_atomico',{p_codigo:'A',p_nuevo:12,p_esperado:10});assert.equal(f.prompts.length,1);});

@@ -21,6 +21,7 @@ const codigo=[
   parte('function actualizarEstadoConexion(){','// Sincronización de lectura entre equipos.')
 ].join('\n');
 const fixture=`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+  <section id="backup"><div id="bk-pendientes-locales" hidden></div></section>
   <section id="pedido"><input id="idCli-ped"><input id="nomCli-ped"><textarea id="obs-ped" oninput="_pedidoGuardarBorrador()"></textarea>
   <button id="revisar" onclick="_confirmarPedido()">Revisar pedido</button></section>
   <div id="modal-tipo-comprobante" hidden><div id="tc-modal-titulo"></div><div id="tc-paso-tipo">
@@ -43,7 +44,7 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     function generarPDF(m){if(m==='pedido')return _prepararPedidoSinPdf();pdf++;throw Error('No se debe necesitar el PDF');}
     function fM(n){return String(n);}
     function showNotif(msg){notices.push(msg);}
-    function _updateBanner(){}
+    function _updateBanner(){_bkRenderPendientesLocales();}
     function _syncQueue(){}
     function _limpiarCacheViejo(){}
     function _ctrlStockOn(){return true;}
@@ -55,7 +56,10 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     function cerrarModal(id){document.getElementById(id).hidden=true;}
     function getBackups(){return JSON.parse(localStorage.getItem('qa-bk')||'[]');}
     function saveBackups(x){localStorage.setItem('qa-bk',JSON.stringify(x));}
-    function renderBackup(){}
+    function renderBackup(){_bkRenderPendientesLocales();}
+    function verTab(id){document.getElementById(id).classList.add('active');}
+    var waBorrador=null;
+    function _cc2AbrirWhatsAppSeguro(url){waBorrador=url;}
     function limpiarFormulario(){ordenes.ped=[];dscGen.ped=null;['idCli-ped','nomCli-ped','obs-ped'].forEach(id=>document.getElementById(id).value='');_pedidoGuardarBorrador();}
     function limpiarCliente(){}
     function fbPatchQ(){ruta++;return Promise.resolve();}
@@ -70,7 +74,7 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     async function sbFetch(verb,endpoint,data){
       if(!navigator.onLine)throw Error('no se puede enviar offline');
       rpcCalls.push(data);if(pedidos[data.p_local_id])return {...pedidos[data.p_local_id],repetido:true};
-      if(modo==='stock'){const e=Error('STOCK_INSUFICIENTE: Producto p');throw e;}
+      if(modo==='stock'){const e=Error('STOCK_INSUFICIENTE: Producto p');e.status=409;e.requestId='qa-falta-stock';throw e;}
       if(modo==='cortePrevio')throw Error('Failed to fetch');
       stock+=data.p_items_stock[0].c;
       const r={ok:true,repetido:false,pedido_id:'server-'+rpcCalls.length,remito_num:'00'+rpcCalls.length};
@@ -93,7 +97,7 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     const page=await context.newPage(), errors=[];
     page.on('pageerror',e=>{errors.push(e.message);console.error('Error en la página de prueba:',e.message);});
     page.setDefaultTimeout(6000);
-    await page.route('https://offline-qa.test/',r=>r.fulfill({contentType:'text/html',body:fixture}));
+    await page.route('https://offline-qa.test/',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:fixture}));
     await page.goto('https://offline-qa.test/');
     const pausar=()=>page.evaluate(()=>{clearTimeout(_bkSyncTimer);_bkSyncTimer=null;});
     const armar=(id,n,obs)=>page.evaluate(([id,n,obs])=>cargar(id,n,obs),[id,n,obs]);
@@ -156,9 +160,30 @@ const fixture=`<!doctype html><meta name="viewport" content="width=device-width,
     await context.setOffline(false);
     await page.waitForFunction(()=>!_bkSyncBusy&&_bkQueueGet()[0]?.pausaSincronizacion===true);
     assert.equal(await page.evaluate(()=>_bkQueueGet()[0].errorDetalle.codigo),'STOCK_INSUFICIENTE');
+    assert.equal(await page.evaluate(()=>_bkQueueGet()[0].errorDetalle.solicitud),'qa-falta-stock');
     assert.equal(await page.evaluate(()=>stock),2);
-    await page.evaluate(()=>{modo='ok';return _syncPendingBackups(true);});
+    const idPendiente=await page.evaluate(()=>_bkQueueGet()[0].id);
+    assert.equal(await page.evaluate(id=>getBackups().some(b=>b.id===id),idPendiente),false);
+    await page.evaluate(id=>_bkAbrirPendienteLocal(id),idPendiente);
+    const pendiente=page.locator('#bk-pendientes-locales details[open]');
+    assert.match(await pendiente.innerText(),/Cliente B · Requiere revisión/);
+    assert.match(await pendiente.innerText(),/STOCK_INSUFICIENTE: Producto p/);
+    const wa=pendiente.getByRole('link',{name:'WhatsApp · enviar borrador'});
+    const borrador=new URL(await wa.getAttribute('href')).searchParams.get('text');
+    assert.match(borrador,/^BORRADOR · PEDIDO NO CONFIRMADO/);
+    assert.match(borrador,/3 × Producto/);
+    assert.doesNotMatch(borrador,/Segundo pedido en edición|qa-falta-stock/);
+    await page.evaluate(()=>{window.Capacitor={isNativePlatform:()=>true};});
+    await wa.click();
+    assert.equal(await page.evaluate(()=>new URL(waBorrador).searchParams.get('text')),borrador);
+    await page.evaluate(()=>{delete window.Capacitor;currentUser={id:'OTRO'};_bkRenderPendientesLocales();});
+    assert.equal(await page.locator('#bk-pendientes-locales').isVisible(),false);
+    await page.evaluate(id=>{currentUser={id:'VEN-A'};modo='ok';_bkAbrirPendienteLocal(id);},idPendiente);
+    await page.getByRole('button',{name:'Reintentar este pedido'}).click();
+    await page.waitForFunction(()=>!_bkSyncBusy&&!_bkQueueGet().length);
     assert.equal(await page.evaluate(()=>_bkQueueGet().length),0);
+    assert.equal(await page.evaluate(id=>getBackups().filter(b=>b.id===id&&b._remitoNum).length,idPendiente),1);
+    assert.equal(await page.locator('#bk-pendientes-locales').isVisible(),false);
     assert.equal(await page.evaluate(()=>stock),5);
     await armar('C',1,'Corregir si no hay stock');
     await page.evaluate(()=>{modo='stock';});

@@ -1,6 +1,6 @@
-// DISTRIBIX Service Worker v1.103 — precios masivos y redondeo
-const CACHE_NAME = 'distribix-v1.103';
-const CACHE_STATIC = 'distribix-static-v1.103';
+// DISTRIBIX Service Worker v1.104 — visibilidad de pedidos pendientes locales
+const CACHE_NAME = 'distribix-v1.104';
+const CACHE_STATIC = 'distribix-static-v1.104';
 
 // Se conservan los nombres usados en GitHub. PANEL-index_15.html permite probar
 // directamente el archivo de desarrollo; si no existe en producción no bloquea
@@ -21,7 +21,7 @@ const APP_SHELL = PANEL_CANDIDATES.concat([
   './stock-integridad-v3.js',
   './remito-diseno-v2.js',
   './sync-avisos-v1.js',
-  './sync-avisos-v1.js?v=20261201-1',
+  './sync-avisos-v1.js?v=20261219-1',
   './iclap-catalogo-v1.js',
   './iclap-catalogo-v1.css',
   './pedidos-proveedor-v2.js',
